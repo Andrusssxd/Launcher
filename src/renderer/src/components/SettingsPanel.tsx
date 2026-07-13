@@ -6,12 +6,28 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [javaStatus, setJavaStatus] = useState<{
+    path: string | null
+    version: number | null
+    vendor: string | null
+  } | null>(null)
+  const [scanningJava, setScanningJava] = useState(false)
 
   // Cargar configuración
   useEffect(() => {
     window.api.settings
       .get()
-      .then(setSettings)
+      .then((s) => {
+        setSettings(s)
+        // Show Java status if a path is configured
+        if (s.javaPath || s.detectedJavaPath) {
+          setJavaStatus({
+            path: s.javaPath || s.detectedJavaPath,
+            version: null,
+            vendor: null,
+          })
+        }
+      })
       .catch(() => {
         /* error manejado por la UI */
       })
@@ -38,6 +54,48 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
       setSaving(false)
     }
   }, [settings])
+
+  // Java actions
+  const handleBrowseJava = useCallback(async () => {
+    try {
+      const path = await window.api.java.selectJavaPath()
+      if (path) {
+        updateField('javaPath', path)
+        setJavaStatus({ path, version: null, vendor: null })
+      }
+    } catch {
+      // User cancelled or error
+    }
+  }, [updateField])
+
+  const handleRescanJava = useCallback(async () => {
+    setScanningJava(true)
+    try {
+      const result = await window.api.java.rescanJava()
+      if (result) {
+        setJavaStatus({ path: result.path, version: result.version, vendor: result.vendor })
+        // If no manual path is set, use the detected path
+        if (!settings?.javaPath) {
+          updateField('javaPath', result.path)
+        }
+      } else {
+        setJavaStatus(null)
+      }
+    } catch {
+      setJavaStatus(null)
+    } finally {
+      setScanningJava(false)
+    }
+  }, [settings, updateField])
+
+  const handleClearCache = useCallback(async () => {
+    try {
+      await window.api.java.clearJavaCache()
+      setJavaStatus(null)
+    } catch {
+      // ignore
+    }
+  }, [])
 
   if (loading) {
     return (
@@ -235,15 +293,108 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }}>
         <label style={labelStyle}>Ruta de Java (opcional)</label>
-        <input
-          type="text"
-          value={settings.javaPath || ''}
-          onChange={(e) => updateField('javaPath', e.target.value || null)}
-          placeholder="Auto-detectar (dejar vacío)"
-          style={inputStyle}
-          onFocus={(e) => { e.currentTarget.style.borderColor = '#2a2a32' }}
-          onBlur={(e) => { e.currentTarget.style.borderColor = '#1e1e24' }}
-        />
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            type="text"
+            value={settings.javaPath || ''}
+            onChange={(e) => updateField('javaPath', e.target.value || null)}
+            placeholder="Auto-detectar (dejar vacío)"
+            style={{ ...inputStyle, flex: 1 }}
+            onFocus={(e) => { e.currentTarget.style.borderColor = '#2a2a32' }}
+            onBlur={(e) => { e.currentTarget.style.borderColor = '#1e1e24' }}
+          />
+          <button
+            onClick={handleBrowseJava}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 4,
+              border: '1px solid #1a5a8c',
+              backgroundColor: '#1a5a8c',
+              color: '#fff',
+              cursor: 'pointer',
+              fontSize: 12,
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+              transition: 'opacity 0.15s',
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.85' }}
+            onMouseLeave={(e) => { e.currentTarget.style.opacity = '1' }}
+          >
+            Browse...
+          </button>
+        </div>
+      </div>
+
+      {/* Java status display */}
+      {javaStatus && javaStatus.path && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '8px 12px',
+            borderRadius: 4,
+            border: '1px solid #1e1e24',
+            backgroundColor: '#0a0a0c',
+            fontSize: 11,
+          }}
+        >
+          <div style={{ color: '#7a7a8a', fontWeight: 600, marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+            Detection Status
+          </div>
+          <div style={{ color: '#e8e8ed', wordBreak: 'break-all', marginBottom: 4 }}>
+            {javaStatus.path}
+          </div>
+          {javaStatus.version && (
+            <div style={{ color: '#7a7a8a', fontSize: 10 }}>
+              Java {javaStatus.version}
+              {javaStatus.vendor ? ` - ${javaStatus.vendor}` : ''}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Java actions */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <button
+          onClick={handleRescanJava}
+          disabled={scanningJava}
+          style={{
+            padding: '6px 12px',
+            borderRadius: 4,
+            border: '1px solid #2a2a32',
+            backgroundColor: 'transparent',
+            color: scanningJava ? '#4a4a52' : '#e8e8ed',
+            cursor: scanningJava ? 'not-allowed' : 'pointer',
+            fontSize: 11,
+            fontWeight: 600,
+            transition: 'background-color 0.15s',
+          }}
+          onMouseEnter={(e) => {
+            if (!scanningJava) e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)'
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.backgroundColor = 'transparent'
+          }}
+        >
+          {scanningJava ? 'Scanning...' : 'Rescan'}
+        </button>
+        <button
+          onClick={handleClearCache}
+          style={{
+            padding: '6px 12px',
+            borderRadius: 4,
+            border: '1px solid #2a2a32',
+            backgroundColor: 'transparent',
+            color: '#7a7a8a',
+            cursor: 'pointer',
+            fontSize: 11,
+            fontWeight: 600,
+            transition: 'background-color 0.15s',
+          }}
+          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)' }}
+          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+        >
+          Clear Cache
+        </button>
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }}>

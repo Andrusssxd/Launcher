@@ -15,6 +15,8 @@ import {
   LAUNCH_PLAY,
   LAUNCH_CANCEL,
   LAUNCH_STATUS,
+  JAVA_SHOW_WARNING,
+  JAVA_WARNING_RESPONSE,
   SKIN_SELECT_FILE,
   SKIN_READ_BASE64
 } from '../shared/ipcChannels'
@@ -28,6 +30,7 @@ import type {
   AppSettings,
   AuthSession,
   JavaInstallation,
+  JavaWarningDialogResult,
   PendingModpack
 } from '../shared/types'
 
@@ -112,7 +115,18 @@ const api = {
       ipcRenderer.invoke('settings:set', settings)
   },
   java: {
-    detect: (): Promise<JavaInstallation[]> => ipcRenderer.invoke('java:detect')
+    detect: (): Promise<JavaInstallation[]> => ipcRenderer.invoke('java:detect'),
+    selectJavaPath: (): Promise<string | null> => ipcRenderer.invoke('java:select-path'),
+    clearJavaCache: (): Promise<void> => ipcRenderer.invoke('java:clear-cache'),
+    rescanJava: (): Promise<{ path: string; version: number; vendor: string } | null> =>
+      ipcRenderer.invoke('java:rescan'),
+    onShowWarning: (callback: (data: JavaWarningDialogResult['source']) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: JavaWarningDialogResult['source']) => callback(data)
+      ipcRenderer.on(JAVA_SHOW_WARNING, handler)
+      return () => { ipcRenderer.removeListener(JAVA_SHOW_WARNING, handler) }
+    },
+    respondWarning: (result: JavaWarningDialogResult): Promise<void> =>
+      ipcRenderer.invoke(JAVA_WARNING_RESPONSE, result),
   },
   skin: {
     selectFile: (): Promise<string | null> => ipcRenderer.invoke(SKIN_SELECT_FILE),

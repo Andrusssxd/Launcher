@@ -53,6 +53,8 @@ export const JAVA_DOWNLOAD_PROGRESS = 'java:download-progress'
 export const JAVA_SELECT_PATH = 'java:select-path'
 export const JAVA_CLEAR_CACHE = 'java:clear-cache'
 export const JAVA_RESCAN = 'java:rescan'
+export const JAVA_SHOW_WARNING = 'java:show-warning'
+export const JAVA_WARNING_RESPONSE = 'java:warning-response'
 
 // ─── Config Channels ───────────────────────────────────
 
@@ -114,6 +116,7 @@ export interface Channels {
     [JAVA_SELECT_PATH]: void
     [JAVA_CLEAR_CACHE]: void
     [JAVA_RESCAN]: void
+    [JAVA_WARNING_RESPONSE]: JavaWarningDialogResult
     [CONFIG_GET]: { key: string }
     [CONFIG_SET]: { key: string; value: unknown }
     [CONFIG_GET_ALL]: void
@@ -147,6 +150,7 @@ export interface Channels {
     [JAVA_SELECT_PATH]: string | null
     [JAVA_CLEAR_CACHE]: void
     [JAVA_RESCAN]: { path: string; version: number; vendor: string } | null
+    [JAVA_WARNING_RESPONSE]: void
     [CONFIG_GET]: unknown
     [CONFIG_SET]: void
     [CONFIG_GET_ALL]: AppSettings
@@ -177,6 +181,7 @@ export interface Channels {
     [LAUNCH_LOG]: { line: string; level: 'stdout' | 'stderr' }
     [LAUNCH_ERROR]: AppErrorJson
     [JAVA_DOWNLOAD_PROGRESS]: DownloadProgress
+    [JAVA_SHOW_WARNING]: JavaWarningDialogResult['source']
     [MODPACK_PROGRESS]: ObfuscationProgress
     [UPDATER_PROGRESS]: DownloadProgress
     [UPDATER_READY]: { version: string }

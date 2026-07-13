@@ -1,9 +1,22 @@
-import { ipcMain, BrowserWindow, dialog } from 'electron'
+import { ipcMain, BrowserWindow } from 'electron'
 import { existsSync } from 'fs'
-import { LAUNCH_PLAY, LAUNCH_CANCEL, LAUNCH_LOG, LAUNCH_STATUS } from '../../shared/ipcChannels'
-import type { LaunchConfig, LaunchHandle, LaunchState } from '../../shared/types'
+import {
+  LAUNCH_PLAY,
+  LAUNCH_CANCEL,
+  LAUNCH_LOG,
+  LAUNCH_STATUS,
+  JAVA_WARNING_RESPONSE,
+  JAVA_SHOW_WARNING,
+} from '../../shared/ipcChannels'
+import type {
+  LaunchConfig,
+  LaunchHandle,
+  LaunchState,
+  DetectionSource,
+  JavaWarningDialogResult,
+} from '../../shared/types'
 import { getModpack } from '../services/ModpackManager'
-import { detectJavaVersions, downloadAndInstallTemurin21, getManagedJavaPath } from '../services/JavaManager'
+import { ensureJava, detectJavaVersions } from '../services/JavaManager'
 import { getSession } from '../services/AuthService'
 import { getConfig, getAllConfig } from '../store/configStore'
 import { launchModpack } from '../services/LaunchPipeline'
@@ -22,61 +35,88 @@ function emitToRenderers(channel: string, data: unknown): void {
 
 let activeLaunchHandle: LaunchHandle | null = null
 
-// ─── Java 21+ Check & Install ───────────────────────────
+// ─── Java Resolution with Warning Dialog ────────────────
 
 /**
- * Ensure a Java 21+ runtime is available.
+ * Resolve a Java path for launching a modpack.
  *
- * 1. Check config and system for Java 21+ installations
- * 2. Check managed Temurin 21 directory
- * 3. If none found, prompt user to install Temurin 21
- * 4. If user accepts, download and install
+ * 1. Calls `ensureJava(requiredVersion)` to find a suitable Java installation
+ * 2. If found, returns the path immediately
+ * 3. If not found, detects available Java installations and shows a warning dialog
+ * 4. Handles user choices: Continue Anyway, Browse..., Cancel
  *
- * Returns the java executable path, or throws if user declines.
+ * @param requiredVersion - Java version required by the modpack (from ModpackMeta.javaVersion)
+ * @param configJavaPath - Optional manual javaPath from LaunchConfig
+ * @param showWarning - Function to show the warning dialog and return user's choice
+ * @returns The Java path to use, or null if launch should be cancelled
  */
-async function ensureJava21(configJavaPath?: string | null): Promise<string> {
-  // 1. Config takes priority
-  if (configJavaPath && existsSync(configJavaPath)) {
-    return configJavaPath
+export async function resolveJavaForLaunch(
+  requiredVersion: number,
+  configJavaPath: string | null | undefined,
+  showWarning: (source: JavaWarningDialogResult['source']) => Promise<JavaWarningDialogResult>
+): Promise<string | null> {
+  // Step 1: Try to find Java meeting the required version
+  const javaPath = await ensureJava(requiredVersion)
+  if (javaPath) return javaPath
+
+  // Step 2: No suitable Java found — detect what's available
+  const allJava = await detectJavaVersions()
+  const bestMatch = allJava[0] ?? null
+
+  const detectionSource: DetectionSource = bestMatch
+    ? (bestMatch.isDefault ? 'path' : 'well-known')
+    : 'none'
+
+  const warningSource: JavaWarningDialogResult['source'] = {
+    requiredVersion,
+    foundVersion: bestMatch?.version ?? null,
+    vendor: bestMatch?.vendor ?? null,
+    detectionSource,
+    path: bestMatch?.path ?? null,
   }
 
-  const storedPath = getConfig('javaPath')
-  if (storedPath && existsSync(storedPath)) {
-    return storedPath
-  }
+  // Step 3: Show warning dialog and wait for user response
+  const result = await showWarning(warningSource)
 
-  // 2. Check system for Java 21+
-  const systemJava = await detectJavaVersions()
-  const java21 = systemJava.find((j) => j.version >= 21)
-  if (java21) return java21.path
+  if (result.action === 'cancel') return null
+  if (result.manualSelection) return result.manualSelection
+  // Continue Anyway — use the best match despite version mismatch
+  return bestMatch?.path ?? null
+}
 
-  // 3. Check managed Temurin 21
-  const managedJava = getManagedJavaPath()
-  if (managedJava) return managedJava
+/**
+ * Show a Java warning dialog via the renderer and wait for the response.
+ *
+ * Sends the warning data via IPC event and awaits the user's choice
+ * through the java:warning-response channel.
+ */
+export function showJavaWarningDialog(
+  source: JavaWarningDialogResult['source']
+): Promise<JavaWarningDialogResult> {
+  return new Promise((resolve) => {
+    const handler = (_event: Electron.IpcMainInvokeEvent, result: JavaWarningDialogResult): void => {
+      try {
+        ipcMain.removeHandler(JAVA_WARNING_RESPONSE)
+      } catch {
+        // May already be removed
+      }
+      resolve(result)
+    }
 
-  // 4. No Java 21+ found — prompt user
-  const win = BrowserWindow.getFocusedWindow()
-  if (!win) throw new Error('No window available for Java install dialog')
+    ipcMain.handle(JAVA_WARNING_RESPONSE, handler)
 
-  const { response } = await dialog.showMessageBox(win, {
-    type: 'warning',
-    title: 'Java requerido',
-    message: 'No se encontró Java 21 o superior en tu sistema.',
-    detail: '¿Querés instalar Eclipse Temurin 21 automáticamente? Es necesario para ejecutar Minecraft 1.21+.',
-    buttons: ['Permitir', 'Rechazar'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true
+    const win = BrowserWindow.getFocusedWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(JAVA_SHOW_WARNING, source)
+    } else {
+      try {
+        ipcMain.removeHandler(JAVA_WARNING_RESPONSE)
+      } catch {
+        // ignore
+      }
+      resolve({ action: 'cancel', source })
+    }
   })
-
-  if (response !== 0) {
-    throw new Error('Java 21 o superior es necesario. Instalalo manualmente desde https://adoptium.net/')
-  }
-
-  // 5. Download and install
-  emitToRenderers(LAUNCH_STATUS, { status: 'launching', message: 'Instalando Java Temurin 21...' })
-  const javaPath = await downloadAndInstallTemurin21()
-  return javaPath
 }
 
 // ─── Handler Registration ───────────────────────────────
@@ -102,8 +142,18 @@ export function registerLaunchIpc(): void {
         throw new Error('Not authenticated')
       }
 
-      // Get Java path (auto-detect or install Temurin 21 if missing)
-      const javaPath = await ensureJava21(config.javaPath)
+      // Resolve Java path using version from ModpackMeta
+      const javaPath = await resolveJavaForLaunch(
+        modpack.manifest.javaVersion,
+        config.javaPath,
+        showJavaWarningDialog
+      )
+
+      if (!javaPath) {
+        // User cancelled the warning dialog — abort launch
+        emitToRenderers(LAUNCH_STATUS, { status: 'idle' })
+        throw new Error('Launch cancelled by user')
+      }
 
       // Determine game directory
       const settings = getAllConfig()
@@ -120,7 +170,7 @@ export function registerLaunchIpc(): void {
           memory: settings.memory,
           jvmArgs: config.jvmArgs || settings.jvmArgs,
           gameDir,
-          useRamDisk: config.useRamDisk
+          useRamDisk: config.useRamDisk,
         },
         (line: string, level: 'stdout' | 'stderr') => {
           emitToRenderers(LAUNCH_LOG, { line, level })
@@ -134,7 +184,10 @@ export function registerLaunchIpc(): void {
       return { pid: handle.pid }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      emitToRenderers(LAUNCH_STATUS, { status: 'error', error: { code: 'LAUNCH_FAILED', userMessage: msg, recoverable: true } })
+      emitToRenderers(LAUNCH_STATUS, {
+        status: 'error',
+        error: { code: 'LAUNCH_FAILED', userMessage: msg, recoverable: true },
+      })
       throw new Error(msg)
     }
   })

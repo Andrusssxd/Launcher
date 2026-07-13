@@ -56,21 +56,21 @@ Chain strategy: pending
 
 ## Phase 5: Launch Pipeline Refactor + Warning Dialog (TDD cycles)
 
-- [ ] 5.1 TDD: replace `ensureJava21(config.javaPath)` with `ensureJava(modpack.meta.javaVersion)` in `src/main/ipc/launch.ipc.ts` (RED: test version sourced from ModpackMeta)
-- [ ] 5.2 TDD: non-blocking dialog on version mismatch — show warning, do NOT throw, wait for user choice (RED: assert dialog shown, no error thrown)
-- [ ] 5.3 TDD: "Continue Anyway" — proceeds with detected Java, skips version requirement (RED: assert launch continues)
-- [ ] 5.4 TDD: "Cancel" — aborts launch, state returns to idle, no error emitted (RED: assert cancel flow)
-- [ ] 5.5 TDD: dialog shows Java details — required version, found version, vendor, detection source, path (RED: assert dialog content)
-- [ ] 5.6 Create `JavaWarningDialog` renderer component with three buttons (Continue Anyway, Browse..., Cancel)
+- [x] 5.1 TDD: replace `ensureJava21(config.javaPath)` with `ensureJava(modpack.meta.javaVersion)` in `src/main/ipc/launch.ipc.ts` (RED: test version sourced from ModpackMeta)
+- [x] 5.2 TDD: non-blocking dialog on version mismatch — show warning, do NOT throw, wait for user choice (RED: assert dialog shown, no error thrown)
+- [x] 5.3 TDD: "Continue Anyway" — proceeds with detected Java, skips version requirement (RED: assert launch continues)
+- [x] 5.4 TDD: "Cancel" — aborts launch, state returns to idle, no error emitted (RED: assert cancel flow)
+- [x] 5.5 TDD: dialog shows Java details — required version, found version, vendor, detection source, path (RED: assert dialog content)
+- [x] 5.6 Create `JavaWarningDialog` renderer component with three buttons (Continue Anyway, Browse..., Cancel)
 
 ## Phase 6: Settings UI
 
-- [ ] 6.1 Add "Browse..." button to Java section in `SettingsPanel.tsx` — calls `window.api.java.selectJavaPath()`, populates path
-- [ ] 6.2 Add "Rescan" / "Clear cache" button — calls `window.api.java.clearJavaCache()` / `rescanJava()`, updates display
-- [ ] 6.3 Add Java status display row showing current detection source + path
+- [x] 6.1 Add "Browse..." button to Java section in `SettingsPanel.tsx` — calls `window.api.java.selectJavaPath()`, populates path
+- [x] 6.2 Add "Rescan" / "Clear cache" button — calls `window.api.java.clearJavaCache()` / `rescanJava()`, updates display
+- [x] 6.3 Add Java status display row showing current detection source + path
 
 ## Phase 7: Cleanup
 
-- [ ] 7.1 Verify no hardcoded `Java 21` / `ensureJava21` references remain in launch pipeline
-- [ ] 7.2 Run full test suite — all 24 existing + all new tests pass
-- [ ] 7.3 Verify library download code paths are untouched (grep for changes in download-related files)
+- [x] 7.1 Verify no hardcoded `Java 21` / `ensureJava21` references remain in launch pipeline
+- [x] 7.2 Run full test suite — all 24 existing + all new tests pass
+- [x] 7.3 Verify library download code paths are untouched (grep for changes in download-related files)

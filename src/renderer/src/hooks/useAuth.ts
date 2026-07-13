@@ -46,6 +46,11 @@ declare global {
       }
       java: {
         detect: () => Promise<import('../../../shared/types').JavaInstallation[]>
+        selectJavaPath: () => Promise<string | null>
+        clearJavaCache: () => Promise<void>
+        rescanJava: () => Promise<{ path: string; version: number; vendor: string } | null>
+        onShowWarning: (cb: (data: import('../../../shared/types').JavaWarningDialogResult['source']) => void) => () => void
+        respondWarning: (result: import('../../../shared/types').JavaWarningDialogResult) => Promise<void>
       }
       skin: {
         selectFile: () => Promise<string | null>
