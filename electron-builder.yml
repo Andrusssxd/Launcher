@@ -1,0 +1,70 @@
+appId: com.optolauncher.app
+productName: OptoLauncher
+directories:
+  buildResources: build
+  output: release
+asar: true
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc,.editorconfig}'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!{playwright.config.ts,vitest.config.ts}'
+  - '!{e2e,scripts}'
+win:
+  icon: build/icon.ico
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+  executableName: OptoLauncher
+  artifactName: ${productName}-Setup-${version}.${ext}
+extraResources:
+  - from: build/
+    to: build/
+    filter:
+      - '*.ico'
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OptoLauncher
+  language: 3082
+  unicode: true
+  deleteAppDataOnUninstall: false
+  perMachine: false
+  allowElevation: false
+  installerSidebar: null
+mac:
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+  category: public.app-category.games
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  artifactName: ${productName}-${version}-${arch}.${ext}
+dmg:
+  title: ${productName} ${version}
+  icon: build/icon.icns
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  category: Game
+  artifactName: ${productName}-${version}-${arch}.${ext}
+publish:
+  provider: github
+  owner: ${env.GITHUB_OWNER}
+  repo: ${env.GITHUB_REPO}
+  private: false

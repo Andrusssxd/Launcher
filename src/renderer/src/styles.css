@@ -1,0 +1,516 @@
+/* ─── Base ─────────────────────────────────────────────── */
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #0a0a0c;
+  color: #e8e8ed;
+  font-family:
+    'Segoe UI Variable Display',
+    'Segoe UI',
+    'SF Pro Display',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Inter',
+    'Arial',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* ─── Animations ───────────────────────────────────────── */
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gradientShift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes playPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes statusPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.7);
+  }
+}
+
+@keyframes sidebarFadeIn {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* ─── Global Scrollbars (dark) ─────────────────────────── */
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0a0c;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e1e24;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #2a2a32;
+}
+
+/* ─── Sidebar ──────────────────────────────────────────── */
+
+.sidebar {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 64px;
+  height: 100vh;
+  background-color: #1e1e24;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  z-index: 100;
+  border-right: 1px solid #3a3a42;
+  animation: sidebarFadeIn 0.25s ease-out;
+}
+
+.sidebar-logo {
+  width: 64px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-bottom: 1px solid #1e1e24;
+}
+
+.sidebar-logo-img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.sidebar-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  width: 100%;
+}
+
+.sidebar-scroll::-webkit-scrollbar {
+  width: 3px;
+}
+
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: #1e1e24;
+  border-radius: 2px;
+}
+
+.sidebar-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background-color: #0a0a0c;
+  border: 1.5px solid #1e1e24;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, background-color 0.15s;
+  flex-shrink: 0;
+  position: relative;
+  font-size: 14px;
+  font-weight: 700;
+  color: #9a9aa2;
+  user-select: none;
+}
+
+.sidebar-icon:hover {
+  background-color: #121214;
+  border-color: #4a4a52;
+  color: #e8e8ed;
+}
+
+.sidebar-icon.active {
+  border-color: #e8e8ed;
+  box-shadow: 0 0 14px rgba(232, 232, 237, 0.15);
+  color: #e8e8ed;
+  background-color: #121214;
+}
+
+.sidebar-icon.active-grid {
+  border-color: #e8e8ed;
+  box-shadow: 0 0 12px rgba(232, 232, 237, 0.1);
+}
+
+.sidebar-icon-tooltip {
+  position: absolute;
+  left: 52px;
+  top: 50%;
+  transform: translateY(-50%);
+  background-color: #0a0a0c;
+  color: #e8e8ed;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+  border: 1px solid #3a3a42;
+  z-index: 200;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.sidebar-icon-wrapper:hover .sidebar-icon-tooltip {
+  opacity: 1;
+}
+
+.sidebar-icon-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sidebar-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  width: 100%;
+  flex-shrink: 0;
+  border-top: 1px solid #3a3a42;
+}
+
+.sidebar-divider {
+  width: 24px;
+  height: 1px;
+  background-color: #3a3a42;
+  margin: 4px 0;
+}
+
+/* ─── Layout ───────────────────────────────────────────── */
+
+.page-content {
+  margin-left: 64px;
+  height: 100vh;
+  overflow-y: auto;
+  animation: fadeIn 0.2s ease-out;
+}
+
+/* ─── Modpack Card (grid) ──────────────────────────────── */
+
+.modpack-card {
+  background-color: #121214;
+  border: 1px solid #1e1e24;
+  border-radius: 8px;
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.2s ease;
+  cursor: default;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.modpack-card:hover {
+  border-color: #2a2a32;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.modpack-card-menu {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.modpack-card:hover .modpack-card-menu {
+  opacity: 1 !important;
+}
+
+/* ─── Modpack Detail ───────────────────────────────────── */
+
+.modpack-detail-header {
+  position: relative;
+  height: 68vh;
+  min-height: 420px;
+  max-height: 620px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 0;
+  overflow: hidden;
+  background-size: 200% 200%;
+  animation: gradientShift 20s ease infinite;
+}
+
+.modpack-detail-header::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(10, 10, 12, 0.85) 0%, rgba(10, 10, 12, 0.2) 50%, transparent 70%);
+  pointer-events: none;
+}
+
+.modpack-detail-header > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ─── Play Button ──────────────────────────────────────── */
+
+.play-button {
+  padding: 10px 32px;
+  border-radius: 6px;
+  border: 1.5px solid #e8e8ed;
+  background-color: transparent;
+  color: #e8e8ed;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  transition: background-color 0.2s, box-shadow 0.2s;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.play-button:hover {
+  background-color: rgba(232, 232, 237, 0.1);
+  box-shadow: 0 0 20px rgba(232, 232, 237, 0.15);
+}
+
+.play-button.ready {
+  animation: playPulse 2s ease-in-out infinite;
+}
+
+.play-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  animation: none;
+}
+
+/* ─── Status Badge ─────────────────────────────────────── */
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.status-dot.pulse {
+  animation: statusPulse 1.2s ease-in-out infinite;
+}
+
+/* ─── Game Console ─────────────────────────────────────── */
+
+.game-console {
+  background-color: #0a0a0c;
+  color: #e8e8ed;
+  overflow-y: auto;
+}
+
+.game-console::-webkit-scrollbar {
+  width: 8px;
+}
+
+.game-console::-webkit-scrollbar-track {
+  background: #0a0a0c;
+}
+
+.game-console::-webkit-scrollbar-thumb {
+  background: #1e1e24;
+  border-radius: 4px;
+}
+
+.game-console::-webkit-scrollbar-thumb:hover {
+  background: #2a2a32;
+}
+
+/* ─── Modal Overlay ───────────────────────────────────── */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  animation: fadeIn 0.15s ease-out;
+}
+
+/* ─── Skin Selector ───────────────────────────────────── */
+
+.skin-preview {
+  display: block;
+  margin: 0 auto;
+}
+
+.skin-preview-empty {
+  width: 160px;
+  height: 160px;
+  border-radius: 8px;
+  background-color: #0a0a0c;
+  border: 1px solid #1e1e24;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #4a4a52;
+  font-size: 12px;
+}
+
+.skin-selector-modal {
+  background-color: #121214;
+  border: 1px solid #1e1e24;
+  border-radius: 12px;
+  padding: 24px;
+  width: 360px;
+  max-width: 90vw;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+}
+
+.skin-select-btn {
+  width: 100%;
+  padding: 8px 16px;
+  border-radius: 4px;
+  border: 1px solid #1e1e24;
+  background-color: #0a0a0c;
+  color: #e8e8ed;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.skin-select-btn:hover {
+  background-color: #1e1e24;
+  border-color: #2a2a32;
+}
+
+.skin-save-btn {
+  padding: 8px 20px;
+  border-radius: 4px;
+  border: 1px solid #e8e8ed;
+  background-color: transparent;
+  color: #e8e8ed;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.15s;
+}
+
+.skin-save-btn:hover:not(:disabled) {
+  background-color: rgba(232, 232, 237, 0.08);
+}
+
+.skin-save-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.skin-cancel-btn {
+  padding: 8px 20px;
+  border-radius: 4px;
+  border: 1px solid #1e1e24;
+  background-color: transparent;
+  color: #7a7a8a;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.skin-cancel-btn:hover {
+  background-color: #121214;
+  color: #e8e8ed;
+}
+
+/* ─── Utility ──────────────────────────────────────────── */
+
+.fade-in {
+  animation: fadeIn 0.2s ease-out;
+}

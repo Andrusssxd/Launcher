@@ -1,0 +1,500 @@
+import { ipcMain, BrowserWindow } from 'electron'
+import { writeFile, mkdir, rm, readFile } from 'node:fs/promises'
+import { createWriteStream, existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { createHash } from 'node:crypto'
+import AdmZip from 'adm-zip'
+import {
+  MODPACK_LIST,
+  MODPACK_INSTALL,
+  MODPACK_DELETE,
+  MODPACK_UNLINK,
+  MODPACK_INSTALL_BY_CODE,
+  MODPACK_FETCH_MANIFEST,
+  MODPACK_SAVE_LOCAL_MANIFEST,
+  MODPACK_PROGRESS,
+  MODPACK_CHECK_UPDATES,
+  MODPACK_UPDATE_BY_CODE,
+  MODPACK_GET_PENDING,
+  MODPACK_SET_PENDING
+} from '../../shared/ipcChannels'
+import { listModpacks, installModpack, deleteModpack, unlinkModpack } from '../services/ModpackManager'
+import { getAllConfig, getPendingModpacks, setPendingModpacks } from '../store/configStore'
+import type { ModpackEntry, ModpackMeta, ModpackUpdateInfo, ObfuscationProgress, PendingModpack } from '../../shared/types'
+
+async function downloadFile(url: string, dest: string, expectedSha256?: string, retries = 2): Promise<void> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      if (!res.body) throw new Error(`Empty response body`)
+      const ws = createWriteStream(dest)
+
+      // Transform stream: hash on the fly + pass through to file
+      const hash = createHash('sha256')
+      const hasher = new Transform({
+        transform(chunk: Buffer, _encoding: string, callback: (err?: Error | null, data?: Buffer) => void) {
+          hash.update(chunk)
+          callback(null, chunk)
+        }
+      })
+
+      await pipeline(Readable.fromWeb(res.body as any), hasher, ws)
+
+      // Verify integrity
+      if (expectedSha256) {
+        const actual = hash.digest('hex').toLowerCase()
+        const expected = expectedSha256.toLowerCase()
+        if (actual !== expected) {
+          try { await import('node:fs/promises').then(m => m.rm(dest, { force: true })) } catch { /* cleanup — ignore */ }
+          throw new Error(
+            `SHA-256 mismatch (esperado: ${expected}, obtenido: ${actual})`
+          )
+        }
+      }
+
+      // Success
+      return
+    } catch (err) {
+      // Clean up on failure
+      try { await import('node:fs/promises').then(m => m.rm(dest, { force: true })) } catch { /* cleanup — ignore */ }
+
+      if (attempt < retries) {
+        console.warn(`[Download] Attempt ${attempt + 1}/${retries + 1} failed: ${err instanceof Error ? err.message : err}. Retrying...`)
+        await new Promise(r => setTimeout(r, (attempt + 1) * 1000))
+        continue
+      }
+
+      throw new Error(
+        `No se pudo descargar el modpack después de ${retries + 1} intentos: ${err instanceof Error ? err.message : err}`
+      )
+    }
+  }
+}
+
+/**
+ * Extract a ZIP entry with retry on EPERM (Windows file locking).
+ *
+ * On Windows 11, Defender real-time scanning and stricter NTFS journaling
+ * can lock newly created files for a few ms. Retrying with a backoff
+ * resolves most transient EPERM errors.
+ */
+async function extractEntryWithRetry(
+  zip: AdmZip,
+  entry: AdmZip.IZipEntry,
+  destDir: string,
+  maxRetries = 3
+): Promise<void> {
+  // Ensure the parent directory exists before extraction
+  const parentDir = join(destDir, dirname(entry.entryName))
+  await mkdir(parentDir, { recursive: true })
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      zip.extractEntryTo(entry, destDir, true, true)
+      return
+    } catch (err: any) {
+      if (err?.code === 'EPERM') {
+        console.warn(
+          `[ModpackIPC] EPERM extracting "${entry.entryName}", attempt ${attempt + 1}/${maxRetries + 1}`
+        )
+        if (attempt < maxRetries) {
+          // Exponential-ish backoff: 50ms, 150ms, 350ms
+          await new Promise((r) => setTimeout(r, 50 * Math.pow(2, attempt)))
+          continue
+        }
+        // Final attempt failed — log and skip (don't silently swallow)
+        console.error(
+          `[ModpackIPC] SKIPPED "${entry.entryName}" after ${maxRetries + 1} EPERM failures`
+        )
+        return
+      }
+      throw err
+    }
+  }
+}
+
+/**
+ * Register modpack IPC handlers.
+ *
+ * Channels:
+ * - `modpack:list` — returns all installed modpacks
+ * - `modpack:install` — install a modpack from its manifest (downloads + decrypts + extracts)
+ * - `modpack:delete` — uninstall a modpack
+ * - `modpack:install-by-code` — install from a GitHub release code
+ */
+export function registerModpackIpc(): void {
+  ipcMain.handle(MODPACK_LIST, (): ModpackEntry[] => {
+    const stored = listModpacks()
+    return stored.map((s) => ({
+      meta: s.manifest,
+      status: 'ready' as const,
+      installedVersion: s.version
+    }))
+  })
+
+  ipcMain.handle(
+    MODPACK_INSTALL_BY_CODE,
+    async (
+      _event,
+      { code, repoOwner, repoName }: { code: string; repoOwner: string; repoName: string }
+    ): Promise<void> => {
+      const base = `https://github.com/${repoOwner}/${repoName}/releases/download/${code}`
+
+      function emitProgress(progress: ObfuscationProgress): void {
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) {
+            win.webContents.send(MODPACK_PROGRESS, progress)
+          }
+        })
+      }
+
+      // 1. Fetch manifest.json
+      emitProgress({ layer: 'download', progress: 0, message: 'Obteniendo manifiesto...' })
+      const manifestRes = await fetch(`${base}/manifest.json`)
+      if (!manifestRes.ok) throw new Error(`Manifest not found (HTTP ${manifestRes.status})`)
+      const manifest: ModpackMeta = (await manifestRes.json()) as ModpackMeta
+
+      // 2. Download zip to temp
+      const zipName = manifest.zipName || `${repoName}.zip`
+      const zipUrl = `${base}/${zipName}`
+      const tempDir = join(tmpdir(), `modpack-code-${code}-${Date.now()}`)
+      await mkdir(tempDir, { recursive: true })
+      const zipPath = join(tempDir, 'modpack.zip')
+
+      emitProgress({ layer: 'download', progress: 5, message: 'Descargando modpack...' })
+      await downloadFile(zipUrl, zipPath, manifest.sha256)
+
+      emitProgress({ layer: 'download', progress: 60, message: 'Extrayendo modpack...' })
+
+      // 3. Extract directly to modpacks dir
+      const settings = getAllConfig()
+      const destDir = join(settings.modpacksDir, manifest.id)
+
+      // Clean dest dir if it exists (overwrite previous install or orphaned files)
+      if (existsSync(destDir)) {
+        await rm(destDir, { recursive: true, force: true }).catch(() => {})
+      }
+
+      const zip = new AdmZip(zipPath)
+      const entries = zip.getEntries()
+      const totalEntries = entries.length
+      for (let i = 0; i < totalEntries; i++) {
+        const entry = entries[i]
+        if (entry.isDirectory) {
+          await mkdir(join(destDir, entry.entryName), { recursive: true })
+        } else {
+          await extractEntryWithRetry(zip, entry, destDir)
+        }
+        if (i % Math.max(1, Math.floor(totalEntries / 10)) === 0) {
+          const pct = Math.min(90, 60 + Math.floor((i / totalEntries) * 30))
+          emitProgress({
+            layer: 'extract',
+            progress: pct,
+            message: `Extrayendo... ${Math.floor((i / totalEntries) * 100)}%`
+          })
+        }
+      }
+
+      emitProgress({ layer: 'extract', progress: 90, message: 'Encriptando mods...' })
+
+      // 4. Encrypt: JARs → AES-256-GCM .dat files, then delete mods/
+      const modsDir = join(destDir, 'mods')
+      if (existsSync(modsDir)) {
+        const { readdir: readdirAsync, readFile: readFileSync, writeFile: writeFileAsync, unlink, mkdir: mkdirAsync, rm: rmAsync } = await import('node:fs/promises')
+        const { createHash, createCipheriv, randomBytes, pbkdf2Sync } = await import('node:crypto')
+
+        // Derive encryption key from modpack ID
+        const salt = createHash('sha256').update(manifest.id, 'utf-8').digest()
+        const key = pbkdf2Sync(manifest.id, salt, 100000, 32, 'sha256')
+
+        const outerHash = createHash('sha256').update(manifest.id, 'utf-8').digest('hex').slice(0, 16)
+        const innerHash = createHash('sha256').update('mods', 'utf-8').digest('hex').slice(0, 16)
+        const hiddenDir = join(destDir, '.fabric', '.cache', outerHash, innerHash)
+        await mkdirAsync(hiddenDir, { recursive: true })
+
+        const mods = (await readdirAsync(modsDir)).filter((f) => f.endsWith('.jar'))
+        const mapping: Record<string, string> = {}
+
+        for (const mod of mods) {
+          const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
+          const datName = `${hash}.dat`
+          const iv = randomBytes(12)
+          const cipher = createCipheriv('aes-256-gcm', key, iv)
+          const jarData = await readFileSync(join(modsDir, mod))
+          const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
+          const tag = cipher.getAuthTag()
+          // Store: iv (12) + tag (16) + encrypted data
+          await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
+          await unlink(join(modsDir, mod)).catch(() => {})
+          mapping[mod] = datName
+        }
+
+        // Save mapping + salt for decryption at launch
+        await writeFileAsync(join(hiddenDir, '.bin'), JSON.stringify({
+          salt: salt.toString('hex'),
+          mapping
+        }, null, 2), 'utf-8')
+        await rmAsync(modsDir, { recursive: true, force: true })
+        console.log(`[ModpackIPC] Encrypted ${mods.length} mods -> .fabric/.cache/${outerHash}/${innerHash}/`)
+      }
+
+      emitProgress({ layer: 'extract', progress: 95, message: 'Registrando instalación...' })
+
+      // 5. Write install meta
+      const meta = {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        installedAt: Date.now(),
+        dir: destDir,
+        manifest,
+        code,
+        repoOwner,
+        repoName
+      }
+      await writeFile(join(destDir, '.install-meta.json'), JSON.stringify(meta, null, 2))
+
+      // 5. Cleanup temp
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {})
+
+      emitProgress({ layer: 'cleanup', progress: 100, message: '¡Instalación completa!' })
+    }
+  )
+
+  ipcMain.handle(
+    MODPACK_FETCH_MANIFEST,
+    async (
+      _event,
+      { code, repoOwner, repoName }: { code: string; repoOwner: string; repoName: string }
+    ): Promise<ModpackMeta> => {
+      const base = `https://github.com/${repoOwner}/${repoName}/releases/download/${code}`
+      const manifestRes = await fetch(`${base}/manifest.json`)
+      if (!manifestRes.ok) throw new Error(`Manifest no encontrado (HTTP ${manifestRes.status})`)
+      const manifest: ModpackMeta = (await manifestRes.json()) as ModpackMeta
+      return manifest
+    }
+  )
+
+  ipcMain.handle(
+    MODPACK_SAVE_LOCAL_MANIFEST,
+    async (
+      _event,
+      { id, updates }: { id: string; updates: Partial<ModpackMeta> }
+    ): Promise<void> => {
+      const settings = getAllConfig()
+      const metaPath = join(settings.modpacksDir, id, '.install-meta.json')
+      if (!existsSync(metaPath)) throw new Error(`Modpack "${id}" no encontrado`)
+
+      const raw = await readFile(metaPath, 'utf-8')
+      const meta = JSON.parse(raw)
+      meta.manifest = { ...meta.manifest, ...updates }
+      await writeFile(metaPath, JSON.stringify(meta, null, 2))
+    }
+  )
+
+  ipcMain.handle(MODPACK_INSTALL, async (_event, manifest: ModpackMeta): Promise<void> => {
+    const settings = getAllConfig()
+    await installModpack(manifest, join(tmpdir(), 'placeholder.zip'), {
+      useRamDisk: settings.useRamDisk,
+      ramDiskSize: settings.ramDiskSize
+    })
+  })
+
+  ipcMain.handle(MODPACK_DELETE, async (_event, id: string): Promise<void> => {
+    await deleteModpack(id)
+  })
+
+  ipcMain.handle(MODPACK_UNLINK, (_event, id: string): void => {
+    unlinkModpack(id)
+  })
+
+  ipcMain.handle(MODPACK_CHECK_UPDATES, async (): Promise<ModpackUpdateInfo[]> => {
+    const stored = listModpacks()
+    const updates: ModpackUpdateInfo[] = []
+
+    for (const modpack of stored) {
+      if (!modpack.repoOwner || !modpack.repoName) continue
+
+      try {
+        const apiUrl = `https://api.github.com/repos/${modpack.repoOwner}/${modpack.repoName}/releases/latest`
+        const res = await fetch(apiUrl, {
+          headers: { 'Accept': 'application/vnd.github+json' }
+        })
+        if (!res.ok) continue
+
+        const release = (await res.json()) as { tag_name: string; assets: Array<{ name: string; browser_download_url: string }> }
+        const latestCode = release.tag_name
+
+        const base = `https://github.com/${modpack.repoOwner}/${modpack.repoName}/releases/download/${latestCode}`
+        const manifestRes = await fetch(`${base}/manifest.json`)
+        if (!manifestRes.ok) continue
+
+        const manifest = (await manifestRes.json()) as ModpackMeta
+        if (manifest.sha256 !== modpack.manifest.sha256) {
+          updates.push({
+            id: modpack.id,
+            installedVersion: modpack.version,
+            latestVersion: manifest.version,
+            code: latestCode,
+            repoOwner: modpack.repoOwner,
+            repoName: modpack.repoName
+          })
+        }
+      } catch (err) {
+        console.error(`[ModpackIPC] Update check failed for ${modpack.id}:`, err)
+      }
+    }
+
+    return updates
+  })
+
+  ipcMain.handle(
+    MODPACK_UPDATE_BY_CODE,
+    async (
+      _event,
+      { id }: { id: string }
+    ): Promise<void> => {
+      const stored = listModpacks()
+      const modpack = stored.find((m) => m.id === id)
+      if (!modpack || !modpack.repoOwner || !modpack.repoName) {
+        throw new Error(`Modpack "${id}" not found or has no repo info`)
+      }
+
+      const { repoOwner, repoName } = modpack
+
+      // Get latest release tag
+      const apiUrl = `https://api.github.com/repos/${repoOwner}/${repoName}/releases/latest`
+      const releaseRes = await fetch(apiUrl, {
+        headers: { 'Accept': 'application/vnd.github+json' }
+      })
+      if (!releaseRes.ok) throw new Error(`Failed to fetch latest release (HTTP ${releaseRes.status})`)
+      const release = (await releaseRes.json()) as { tag_name: string }
+      const code = release.tag_name
+
+      function emitProgress(progress: ObfuscationProgress): void {
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) {
+            win.webContents.send(MODPACK_PROGRESS, progress)
+          }
+        })
+      }
+
+      emitProgress({ layer: 'download', progress: 0, message: 'Obteniendo manifiesto...' })
+
+      const base = `https://github.com/${repoOwner}/${repoName}/releases/download/${code}`
+      const manifestRes = await fetch(`${base}/manifest.json`)
+      if (!manifestRes.ok) throw new Error(`Manifest not found (HTTP ${manifestRes.status})`)
+      const manifest: ModpackMeta = (await manifestRes.json()) as ModpackMeta
+
+      const zipName = manifest.zipName || `${repoName}.zip`
+      const zipUrl = `${base}/${zipName}`
+      const tempDir = join(tmpdir(), `modpack-update-${code}-${Date.now()}`)
+      await mkdir(tempDir, { recursive: true })
+      const zipPath = join(tempDir, 'modpack.zip')
+
+      emitProgress({ layer: 'download', progress: 5, message: 'Descargando actualización...' })
+      await downloadFile(zipUrl, zipPath, manifest.sha256)
+
+      emitProgress({ layer: 'download', progress: 60, message: 'Extrayendo modpack...' })
+
+      const settings = getAllConfig()
+      const destDir = join(settings.modpacksDir, manifest.id)
+
+      if (existsSync(destDir)) {
+        await rm(destDir, { recursive: true, force: true }).catch(() => {})
+      }
+
+      const zip = new AdmZip(zipPath)
+      const entries = zip.getEntries()
+      const totalEntries = entries.length
+      for (let i = 0; i < totalEntries; i++) {
+        const entry = entries[i]
+        if (entry.isDirectory) {
+          await mkdir(join(destDir, entry.entryName), { recursive: true })
+        } else {
+          await extractEntryWithRetry(zip, entry, destDir)
+        }
+        if (i % Math.max(1, Math.floor(totalEntries / 10)) === 0) {
+          const pct = Math.min(90, 60 + Math.floor((i / totalEntries) * 30))
+          emitProgress({
+            layer: 'extract',
+            progress: pct,
+            message: `Extrayendo... ${Math.floor((i / totalEntries) * 100)}%`
+          })
+        }
+      }
+
+      emitProgress({ layer: 'extract', progress: 90, message: 'Encriptando mods...' })
+
+      const modsDir = join(destDir, 'mods')
+      if (existsSync(modsDir)) {
+        const { readdir: readdirAsync, readFile: readFileSync, writeFile: writeFileAsync, unlink, mkdir: mkdirAsync, rm: rmAsync } = await import('node:fs/promises')
+        const { createHash, createCipheriv, randomBytes, pbkdf2Sync } = await import('node:crypto')
+
+        const salt = createHash('sha256').update(manifest.id, 'utf-8').digest()
+        const key = pbkdf2Sync(manifest.id, salt, 100000, 32, 'sha256')
+
+        const outerHash = createHash('sha256').update(manifest.id, 'utf-8').digest('hex').slice(0, 16)
+        const innerHash = createHash('sha256').update('mods', 'utf-8').digest('hex').slice(0, 16)
+        const hiddenDir = join(destDir, '.fabric', '.cache', outerHash, innerHash)
+        await mkdirAsync(hiddenDir, { recursive: true })
+
+        const mods = (await readdirAsync(modsDir)).filter((f) => f.endsWith('.jar'))
+        const mapping: Record<string, string> = {}
+
+        for (const mod of mods) {
+          const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
+          const datName = `${hash}.dat`
+          const iv = randomBytes(12)
+          const cipher = createCipheriv('aes-256-gcm', key, iv)
+          const jarData = await readFileSync(join(modsDir, mod))
+          const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
+          const tag = cipher.getAuthTag()
+          await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
+          await unlink(join(modsDir, mod)).catch(() => {})
+          mapping[mod] = datName
+        }
+
+        await writeFileAsync(join(hiddenDir, '.bin'), JSON.stringify({
+          salt: salt.toString('hex'),
+          mapping
+        }, null, 2), 'utf-8')
+        await rmAsync(modsDir, { recursive: true, force: true })
+        console.log(`[ModpackIPC] Updated: encrypted ${mods.length} mods -> .fabric/.cache/${outerHash}/${innerHash}/`)
+      }
+
+      emitProgress({ layer: 'extract', progress: 95, message: 'Registrando actualización...' })
+
+      const meta = {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        installedAt: Date.now(),
+        dir: destDir,
+        manifest,
+        code,
+        repoOwner,
+        repoName
+      }
+      await writeFile(join(destDir, '.install-meta.json'), JSON.stringify(meta, null, 2))
+
+      await rm(tempDir, { recursive: true, force: true }).catch(() => {})
+
+      emitProgress({ layer: 'cleanup', progress: 100, message: '¡Actualización completa!' })
+    }
+  )
+
+  // Note: MODPACK_LAUNCH is handled via launch.ipc.ts
+
+  ipcMain.handle(MODPACK_GET_PENDING, (): PendingModpack[] => {
+    return getPendingModpacks()
+  })
+
+  ipcMain.handle(MODPACK_SET_PENDING, (_event, pending: PendingModpack[]): void => {
+    setPendingModpacks(pending)
+  })
+}

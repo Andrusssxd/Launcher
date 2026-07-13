@@ -1,0 +1,269 @@
+// ─── Auth ──────────────────────────────────────────────
+
+export type AuthProvider = 'microsoft' | 'offline'
+
+export interface SkinData {
+  url: string
+  model: 'default' | 'slim'
+  source: 'mojang' | 'elyby'
+}
+
+export interface PremiumSession {
+  provider: 'microsoft'
+  username: string
+  uuid: string
+  accessToken: string
+  refreshToken: string
+  expiresAt: number
+  skin: SkinData | null
+}
+
+export interface OfflineSession {
+  provider: 'offline'
+  username: string
+  uuid: string
+  accessToken: string
+  expiresAt: number
+  skin: SkinData | null
+}
+
+export type AuthSession = PremiumSession | OfflineSession
+
+// ─── Java ──────────────────────────────────────────────
+
+export interface JavaInstallation {
+  path: string
+  version: number
+  architecture: string
+  vendor: string
+  isDefault: boolean
+}
+
+// ─── Modpack ───────────────────────────────────────────
+
+export interface ModpackMeta {
+  id: string
+  name: string
+  version: string
+  mcVersion: string
+  mainClass: string
+  javaVersion: number
+  minMemory: number
+  assetsDir: string
+  icon: string
+  description: string
+  fileSize: number
+  sha256: string
+  zipName?: string
+}
+
+export type ModpackStatus =
+  | 'not_downloaded'
+  | 'downloading'
+  | 'decrypting'
+  | 'extracting'
+  | 'ready'
+  | 'error'
+
+export interface ModpackEntry {
+  meta: ModpackMeta
+  status: ModpackStatus
+  installedVersion: string | null
+  error?: string
+}
+
+export interface ModpackUpdateInfo {
+  id: string
+  installedVersion: string
+  latestVersion: string
+  code: string
+  repoOwner: string
+  repoName: string
+}
+
+export interface PendingModpack {
+  meta: ModpackMeta
+  code: string
+  repoOwner: string
+  repoName: string
+}
+
+export interface ObfuscationProgress {
+  layer: 'download' | 'decrypt' | 'hash' | 'extract' | 'ramdisk' | 'launch' | 'cleanup'
+  progress: number
+  message: string
+}
+
+// ─── Launch ────────────────────────────────────────────
+
+export interface LaunchConfig {
+  modpackId: string
+  javaPath?: string
+  memory: number
+  jvmArgs: string[]
+  gameDir?: string
+  useRamDisk: boolean
+}
+
+export interface LaunchHandle {
+  pid: number
+  exitCode: Promise<number | null>
+  cancel: () => void
+}
+
+export type LaunchState =
+  | { status: 'idle' }
+  | { status: 'preparing_modpack' }
+  | { status: 'obfuscating'; progress: ObfuscationProgress }
+  | { status: 'launching' }
+  | { status: 'playing'; pid: number }
+  | { status: 'cleanup' }
+  | { status: 'error'; error: AppErrorJson }
+
+// ─── Version (kept as legacy types for LaunchPipeline compatibility) ──
+
+export interface VersionManifest {
+  latest: { release: string; snapshot: string }
+  versions: Array<{
+    id: string
+    type: 'release' | 'snapshot' | 'old_beta' | 'old_alpha'
+    url: string
+    time: string
+    releaseTime: string
+  }>
+}
+
+export interface ResolvedVersion {
+  id: string
+  type: string
+  mainClass: string
+  minecraftArguments?: string
+  arguments?: {
+    game: Array<string | Record<string, unknown>>
+    jvm: Array<string | Record<string, unknown>>
+  }
+  libraries: Library[]
+  assetIndex: {
+    id: string
+    url: string
+    sha1: string
+    size: number
+    totalSize: number
+  }
+  assets: Asset[]
+  clientJar: string
+  javaVersion: { component: string; majorVersion: number }
+  complianceLevel?: number
+  releaseTime: string
+}
+
+export interface Library {
+  name: string
+  downloads: {
+    artifact?: {
+      path: string
+      url: string
+      sha1: string
+      size: number
+    }
+    classifiers?: Record<
+      string,
+      { path: string; url: string; sha1: string; size: number }
+    >
+  }
+  rules?: LibraryRule[]
+  natives?: Record<string, string>
+  extract?: { exclude?: string[] }
+}
+
+export interface LibraryRule {
+  action: 'allow' | 'disallow'
+  os?: {
+    name?: string
+    arch?: string
+    version?: string
+  }
+}
+
+export interface Asset {
+  hash: string
+  size: number
+}
+
+// ─── Progress ──────────────────────────────────────────
+
+export interface DownloadProgress {
+  stage: string
+  total: number
+  completed: number
+  current: string
+  speedBytesPerSec: number
+}
+
+// ─── Auto-update ───────────────────────────────────────
+
+export interface UpdateInfo {
+  version: string
+  releaseDate: string
+  releaseNotes: string
+  isMandatory: boolean
+}
+
+export interface UpdateCheckResponse {
+  currentVersion: string
+  update: UpdateInfo | null
+}
+
+// ─── App Settings ──────────────────────────────────────
+
+export type DetectionSource =
+  | 'cache'
+  | 'javaPath'
+  | 'manual'
+  | 'JAVA_HOME'
+  | 'registry'
+  | 'path'
+  | 'well-known'
+  | 'none'
+
+export interface JavaWarningDialogResult {
+  action: 'continue' | 'cancel'
+  source: {
+    requiredVersion: number
+    foundVersion: number | null
+    vendor: string | null
+    detectionSource: DetectionSource | null
+    path: string | null
+  }
+  manualSelection?: string
+}
+
+export interface AppSettings {
+  javaPath: string | null
+  detectedJavaPath: string | null
+  gameDir: string
+  memory: number
+  jvmArgs: string[]
+  offlineUsername: string
+  theme: 'light' | 'dark' | 'system'
+  modpacksDir: string
+  useRamDisk: boolean
+  ramDiskSize: number
+  autoCleanup: boolean
+  lastModpackId: string | null
+  skippedUpdateVersion: string | null
+  creatorUsername: string
+  skinPath: string | null
+  skinModel: 'wide' | 'slim'
+  githubRepoOwner: string
+  githubRepoName: string
+}
+
+// ─── Serialisable AppError (IPC-safe) ──────────────────
+
+export interface AppErrorJson {
+  code: string
+  userMessage: string
+  recoverable: boolean
+  details?: Record<string, unknown>
+}
