@@ -6,7 +6,7 @@ export default defineConfig({
   main: {
     plugins: [
       externalizeDepsPlugin({
-        exclude: ['uuid', 'zod']
+        exclude: ['uuid', 'zod', 'msmc']
       }),
       obfuscatorPlugin()
     ]
