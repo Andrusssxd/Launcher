@@ -59,7 +59,7 @@ describe('AppError', () => {
   })
 
   it.each([
-    { code: ErrorCode.AUTH_NOT_OWNER, recoverable: false },
+    { code: ErrorCode.AUTH_LOGIN_FAILED, recoverable: true },
     { code: ErrorCode.LAUNCH_CONCURRENT, recoverable: true },
     { code: ErrorCode.CONFIG_CORRUPTED, recoverable: false },
   ])('preserves code $code and recoverable=$recoverable through serialization', ({ code, recoverable }) => {

@@ -83,7 +83,8 @@ function Sidebar({
   onSkin,
   onLogout,
   onAddByCode,
-  isPremium
+  isPremium,
+  session
 }: {
   modpackIds: string[]
   activeModpackId: string | null
@@ -95,6 +96,7 @@ function Sidebar({
   onLogout: () => void
   onAddByCode: () => void
   isPremium: boolean
+  session: AuthSession | null
 }): JSX.Element {
   return (
     <nav className="sidebar">
@@ -148,7 +150,7 @@ function Sidebar({
 
       {/* Bottom section */}
       <div className="sidebar-bottom">
-        {!isPremium && (
+        {!isPremium ? (
           <div className="sidebar-icon-wrapper">
             <button
               className="sidebar-icon"
@@ -159,7 +161,23 @@ function Sidebar({
             </button>
             <span className="sidebar-icon-tooltip">Selector de Skin</span>
           </div>
-        )}
+        ) : session?.provider === 'microsoft' && session.skinHeadUrl ? (
+          <div className="sidebar-icon-wrapper">
+            <img
+              src={session.skinHeadUrl}
+              alt="Skin"
+              className="sidebar-icon"
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: '50%',
+                objectFit: 'cover',
+                border: '1px solid #1e1e24'
+              }}
+            />
+            <span className="sidebar-icon-tooltip">{session.username}</span>
+          </div>
+        ) : null}
 
         <div className="sidebar-icon-wrapper">
           <button
@@ -517,6 +535,7 @@ function App(): JSX.Element {
           onLogout={handleLogout}
           onAddByCode={() => setShowCodeDialog(true)}
           isPremium={session?.provider === 'microsoft'}
+          session={session}
         />
       )}
 

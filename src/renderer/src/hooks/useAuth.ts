@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from 'react'
+import { useCallback } from 'react'
 import { useAuthStore } from '../store/authStore'
 import type { AuthSession } from '../../../shared/types'
 
@@ -9,12 +9,7 @@ declare global {
         login: (username?: string) => Promise<AuthSession | null>
         logout: () => Promise<void>
         getSession: () => Promise<AuthSession | null>
-        cancelLogin: () => Promise<void>
-        onDeviceCode: (cb: (data: { userCode: string; verificationUri: string; expiresIn: number }) => void) => () => void
-        onPolling: (cb: (data: { status: string }) => void) => () => void
-        onProgress: (cb: (data: { step: string }) => void) => () => void
-        onComplete: (cb: (data: AuthSession) => void) => () => void
-        onError: (cb: (data: { code: string; userMessage: string; recoverable: boolean }) => void) => () => void
+        refresh: () => Promise<AuthSession | null>
       }
       modpack: {
         list: () => Promise<import('../../../shared/types').ModpackEntry[]>
@@ -78,91 +73,48 @@ declare global {
  * Auth state management hook.
  *
  * Bridges renderer auth state to the main process via IPC.
- * Handles event subscriptions for device code, progress, completion, and errors.
+ * Simplified for MSMC — no more push event subscriptions.
  */
 export function useAuth() {
   const store = useAuthStore()
 
-  useEffect(() => {
-    // Subscribe to auth events from main process
-    const unsubDeviceCode = window.api.auth.onDeviceCode((data) => {
-      store.setDeviceCode(data)
-    })
-
-    const unsubPolling = window.api.auth.onPolling((data) => {
-      if (data.status === 'waiting') {
-        store.setUiState('polling')
-      } else if (data.status === 'authenticated') {
-        store.setUiState('authenticated')
-      } else if (data.status === 'expired') {
-        store.setError({
-          code: 'AUTH_POLL_EXPIRED',
-          userMessage: 'Login session expired. Please try again.',
-          recoverable: true
-        })
-      }
-    })
-
-    const unsubProgress = window.api.auth.onProgress((data) => {
-      store.setAuthStep(data.step as 'xbl' | 'xsts' | 'mc' | 'profile')
-    })
-
-    const unsubComplete = window.api.auth.onComplete((session) => {
-      store.setSession(session)
-    })
-
-    const unsubError = window.api.auth.onError((error) => {
-      store.setError(error)
-    })
-
-    return () => {
-      unsubDeviceCode()
-      unsubPolling()
-      unsubProgress()
-      unsubComplete()
-      unsubError()
-    }
-  }, [store])
-
   const loginMicrosoft = useCallback(async () => {
     store.setUiState('authenticating')
-    await window.api.auth.login()
-  }, [store])
-
-  const loginOffline = useCallback(async () => {
-    store.setUiState('authenticating')
+    store.setError(null)
     try {
-      const session = await window.api.auth.login(store.offlineUsername)
-      if (session) store.setSession(session)
+      const session = await window.api.auth.login()
+      if (session) {
+        store.setSession(session)
+      }
     } catch (err: unknown) {
-      store.setError({
-        code: 'AUTH_OFFLINE_FAILED',
-        userMessage: err instanceof Error ? err.message : 'Failed to create offline session',
-        recoverable: true
-      })
+      const message = err instanceof Error ? err.message : 'Error de autenticación'
+      // Silent return to idle when user cancels (closes BrowserWindow)
+      if (/cancel|close|cerr|abort|closed/i.test(message)) {
+        store.setUiState('unauthenticated')
+        return
+      }
+      store.setError(message)
     }
   }, [store])
+
+  const loginOffline = useCallback(
+    async (username: string) => {
+      store.setUiState('authenticating')
+      store.setError(null)
+      try {
+        const session = await window.api.auth.login(username)
+        if (session) store.setSession(session)
+      } catch (err: unknown) {
+        store.setError(err instanceof Error ? err.message : 'Failed to create offline session')
+      }
+    },
+    [store]
+  )
 
   const logout = useCallback(async () => {
     await window.api.auth.logout()
     store.setSession(null)
   }, [store])
-
-  const toggleOfflineMode = useCallback(
-    (enabled: boolean) => {
-      store.setOfflineMode(enabled)
-    },
-    [store]
-  )
-
-  const setOfflineUsername = useCallback(
-    (username: string) => {
-      // Alphanumeric + underscores + hyphens, max 16 chars
-      const sanitized = username.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16)
-      store.setOfflineUsername(sanitized)
-    },
-    [store]
-  )
 
   const dismissError = useCallback(() => {
     store.setError(null)
@@ -172,18 +124,12 @@ export function useAuth() {
     // State
     uiState: store.uiState,
     session: store.session,
-    deviceCode: store.deviceCode,
-    authStep: store.authStep,
     error: store.error,
-    offlineMode: store.offlineMode,
-    offlineUsername: store.offlineUsername,
 
     // Actions
     loginMicrosoft,
     loginOffline,
     logout,
-    toggleOfflineMode,
-    setOfflineUsername,
     dismissError
   }
 }

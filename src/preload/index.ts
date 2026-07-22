@@ -28,6 +28,7 @@ import type {
   LaunchState,
   ObfuscationProgress,
   AppSettings,
+  PremiumSession,
   AuthSession,
   JavaInstallation,
   JavaWarningDialogResult,
@@ -82,32 +83,7 @@ const api = {
         : ipcRenderer.invoke('auth:login'),
     logout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
     getSession: (): Promise<AuthSession | null> => ipcRenderer.invoke('auth:get-session'),
-    cancelLogin: (): Promise<void> => ipcRenderer.invoke('auth:cancel'),
-    onDeviceCode: (cb: (data: { userCode: string; verificationUri: string; expiresIn: number }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { userCode: string; verificationUri: string; expiresIn: number }) => cb(data)
-      ipcRenderer.on('auth:device-code', handler)
-      return () => { ipcRenderer.removeListener('auth:device-code', handler) }
-    },
-    onPolling: (cb: (data: { status: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { status: string }) => cb(data)
-      ipcRenderer.on('auth:polling', handler)
-      return () => { ipcRenderer.removeListener('auth:polling', handler) }
-    },
-    onProgress: (cb: (data: { step: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { step: string }) => cb(data)
-      ipcRenderer.on('auth:progress', handler)
-      return () => { ipcRenderer.removeListener('auth:progress', handler) }
-    },
-    onComplete: (cb: (data: AuthSession) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: AuthSession) => cb(data)
-      ipcRenderer.on('auth:complete', handler)
-      return () => { ipcRenderer.removeListener('auth:complete', handler) }
-    },
-    onError: (cb: (data: { code: string; userMessage: string; recoverable: boolean }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { code: string; userMessage: string; recoverable: boolean }) => cb(data)
-      ipcRenderer.on('auth:error', handler)
-      return () => { ipcRenderer.removeListener('auth:error', handler) }
-    }
+    refresh: (): Promise<PremiumSession | null> => ipcRenderer.invoke('auth:refresh')
   },
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),

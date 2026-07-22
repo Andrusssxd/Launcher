@@ -16,6 +16,7 @@ export interface PremiumSession {
   refreshToken: string
   expiresAt: number
   skin: SkinData | null
+  skinHeadUrl: string
 }
 
 export interface OfflineSession {

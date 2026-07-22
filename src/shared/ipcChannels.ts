@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  PremiumSession,
   AppSettings,
   AppErrorJson,
   DetectionSource,
@@ -29,12 +30,7 @@ export const AUTH_LOGIN = 'auth:login'
 export const AUTH_LOGOUT = 'auth:logout'
 export const AUTH_REFRESH = 'auth:refresh'
 
-export const AUTH_DEVICE_CODE = 'auth:device-code'
-export const AUTH_POLLING = 'auth:polling'
-export const AUTH_PROGRESS = 'auth:progress'
-export const AUTH_COMPLETE = 'auth:complete'
 export const AUTH_GET_SESSION = 'auth:get-session'
-export const AUTH_ERROR = 'auth:error'
 
 // ─── Launch Channels ───────────────────────────────────
 
@@ -140,7 +136,7 @@ export interface Channels {
   response: {
     [AUTH_LOGIN]: AuthSession
     [AUTH_LOGOUT]: void
-    [AUTH_REFRESH]: boolean
+    [AUTH_REFRESH]: PremiumSession | null
     [AUTH_GET_SESSION]: AuthSession | null
     [APP_VERSION]: string
     [LAUNCH_PLAY]: LaunchHandle
@@ -172,11 +168,6 @@ export interface Channels {
     [SKIN_READ_BASE64]: string
   }
   event: {
-    [AUTH_DEVICE_CODE]: { userCode: string; verificationUri: string; expiresIn: number }
-    [AUTH_POLLING]: { status: 'waiting' | 'expired' | 'authenticated' }
-    [AUTH_PROGRESS]: { step: 'xbl' | 'xsts' | 'mc' | 'profile' }
-    [AUTH_COMPLETE]: AuthSession
-    [AUTH_ERROR]: AppErrorJson
     [LAUNCH_STATUS]: LaunchState
     [LAUNCH_LOG]: { line: string; level: 'stdout' | 'stderr' }
     [LAUNCH_ERROR]: AppErrorJson
