@@ -25,9 +25,9 @@ export function registerJavaIpc(): void {
    */
   ipcMain.handle(JAVA_SELECT_PATH, async (): Promise<string | null> => {
     const result = await dialog.showOpenDialog({
-      title: 'Select Java Executable',
+      title: 'Seleccionar ejecutable de Java',
       properties: ['openFile'],
-      filters: [{ name: 'Java Executable', extensions: ['exe'] }],
+      filters: [{ name: 'Ejecutable de Java', extensions: ['exe'] }],
     })
 
     if (result.canceled || result.filePaths.length === 0) {
