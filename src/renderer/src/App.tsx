@@ -293,11 +293,11 @@ function App(): JSX.Element {
   useEffect(() => {
     const unsub = window.api.modpack.onProgress(
       (progress: ObfuscationProgress) => {
-        // During install, use the installingRef; during launch, LAUNCH_STATUS handles it
-        const installId = installingRef.current
-        if (installId) {
-          setLaunchStatus(installId, { state: progress.layer, progress })
-        }
+        // Re-attach after a renderer reload: progress now carries the modpack id.
+        const installId = progress.modpackId ?? installingRef.current
+        if (!installId) return
+        installingRef.current = installId
+        setLaunchStatus(installId, { state: progress.layer, progress })
       }
     )
     return unsub
@@ -448,6 +448,7 @@ function App(): JSX.Element {
 
   const handleInstall = useCallback(
     async (id: string) => {
+      if (installingRef.current) return
       installingRef.current = id
       setLaunchStatus(id, { state: 'download', progress: { layer: 'download', progress: 0, message: 'Iniciando instalación...' } })
       try {
@@ -481,6 +482,7 @@ function App(): JSX.Element {
 
   const handleUpdate = useCallback(
     async (id: string) => {
+      if (installingRef.current) return
       try {
         const update = useModpackStore.getState().availableUpdates[id]
         if (!update) return

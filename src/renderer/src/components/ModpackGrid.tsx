@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { ModpackCard } from './ModpackCard'
 import { useModpackStore } from '../store/modpackStore'
 import { showToast } from './ToastContainer'
@@ -23,6 +23,7 @@ export function ModpackGrid({
   onRemovePending,
   onInstallingRef
 }: ModpackGridProps): JSX.Element {
+  const gridInstallingRef = useRef<string | null>(null)
   const {
     modpacks,
     launchStatus,
@@ -75,6 +76,8 @@ export function ModpackGrid({
   }, [refresh])
 
   const handleInstall = async (id: string): Promise<void> => {
+    if (gridInstallingRef.current) return
+    gridInstallingRef.current = id
     try {
       onInstallingRef?.(id)
 
@@ -93,6 +96,7 @@ export function ModpackGrid({
       const pending = pendingModpacks.find((p) => p.meta.id === id)
       if (pending) {
         await window.api.modpack.installByCode(pending.code, pending.repoOwner, pending.repoName)
+        onRemovePending?.(id)
         refresh()
         return
       }
@@ -106,6 +110,7 @@ export function ModpackGrid({
       showToast({ message, type: 'error', duration: 6000 })
       console.error('Install error:', message)
     } finally {
+      gridInstallingRef.current = null
       onInstallingRef?.(null)
     }
   }

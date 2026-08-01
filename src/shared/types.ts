@@ -99,6 +99,8 @@ export interface ObfuscationProgress {
   total?: number
   completed?: number
   stage?: LaunchProgressStage
+  /** Populated by install/update progress events so a reloaded renderer can re-attach to the install. */
+  modpackId?: string
 }
 
 /**
