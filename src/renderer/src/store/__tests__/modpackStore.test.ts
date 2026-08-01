@@ -72,6 +72,31 @@ describe('modpackStore', () => {
     expect(useModpackStore.getState().launchStatus['pack-1']).toBeUndefined()
   })
 
+  it('retains obfuscating shape with additive monotonic progress fields (regression guard)', () => {
+    useModpackStore.getState().setLaunchStatus('pack-1', {
+      state: 'obfuscating',
+      progress: {
+        layer: 'launch',
+        progress: 70,
+        message: 'Ensamblando classpath...',
+        stage: 'classpath',
+        completed: 3,
+        total: 3,
+      },
+    })
+
+    const status = useModpackStore.getState().launchStatus['pack-1']
+    expect(status?.state).toBe('obfuscating')
+    // Base shape contract — { layer, progress, message } must survive.
+    expect(status?.progress?.layer).toBe('launch')
+    expect(status?.progress?.progress).toBe(70)
+    expect(status?.progress?.message).toBe('Ensamblando classpath...')
+    // Additive fields (D5) pass through harmlessly.
+    expect(status?.progress?.stage).toBe('classpath')
+    expect(status?.progress?.completed).toBe(3)
+    expect(status?.progress?.total).toBe(3)
+  })
+
   it('sets available updates as a map keyed by id', () => {
     const updates: ModpackUpdateInfo[] = [
       {

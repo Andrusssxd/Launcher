@@ -167,6 +167,10 @@ export function registerLaunchIpc(): void {
         throw new Error('Not authenticated')
       }
 
+      // Signal the renderer that Java resolution is starting, BEFORE any
+      // ensureJava/detectJavaVersions work runs (D4).
+      emitToRenderers(LAUNCH_STATUS, { status: 'checking_java' })
+
       // Resolve Java path using version from ModpackMeta
       const javaPath = await resolveJavaForLaunch(
         modpack.manifest.javaVersion,
