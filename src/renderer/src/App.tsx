@@ -4,13 +4,14 @@ import { ModpackGrid } from './components/ModpackGrid'
 import { ModpackDetail } from './components/ModpackDetail'
 import { ModpackAddDialog } from './components/ModpackAddDialog'
 import { ModpackCodeDialog } from './components/ModpackCodeDialog'
+import { JavaWarningDialog } from './components/JavaWarningDialog'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkinSelector } from './components/SkinSelector'
 import { ToastContainer } from './components/ToastContainer'
 import { UpdateNotification } from './components/UpdateNotification'
 import { useModpackStore } from './store/modpackStore'
 import { useIpcEvent } from './hooks/useIpcEvent'
-import type { AuthSession, AppSettings, ModpackMeta, LaunchState, ObfuscationProgress, PendingModpack } from '../../shared/types'
+import type { AuthSession, AppSettings, ModpackMeta, LaunchState, ObfuscationProgress, PendingModpack, JavaWarningDialogResult } from '../../shared/types'
 
 import './styles.css'
 
@@ -150,8 +151,8 @@ function Sidebar({
 
       {/* Bottom section */}
       <div className="sidebar-bottom">
-        {!isPremium ? (
-          <div className="sidebar-icon-wrapper">
+        <div className="sidebar-icon-wrapper">
+          {!isPremium ? (
             <button
               className="sidebar-icon"
               onClick={onSkin}
@@ -159,25 +160,34 @@ function Sidebar({
             >
               {SkinIcon}
             </button>
-            <span className="sidebar-icon-tooltip">Selector de Skin</span>
-          </div>
-        ) : session?.provider === 'microsoft' && session.skinHeadUrl ? (
-          <div className="sidebar-icon-wrapper">
-            <img
-              src={session.skinHeadUrl}
-              alt="Skin"
+          ) : session?.skinHeadUrl ? (
+            <button
               className="sidebar-icon"
-              style={{
-                width: 22,
-                height: 22,
-                borderRadius: '50%',
-                objectFit: 'cover',
-                border: '1px solid #1e1e24'
-              }}
-            />
-            <span className="sidebar-icon-tooltip">{session.username}</span>
-          </div>
-        ) : null}
+              onClick={onSkin}
+              title={session.username}
+            >
+              <img
+                src={session.skinHeadUrl}
+                alt="Skin"
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  objectFit: 'cover'
+                }}
+              />
+            </button>
+          ) : (
+            <button
+              className="sidebar-icon"
+              onClick={onSkin}
+              title="Selector de Skin"
+            >
+              {SkinIcon}
+            </button>
+          )}
+          <span className="sidebar-icon-tooltip">{session?.username ?? 'Selector de Skin'}</span>
+        </div>
 
         <div className="sidebar-icon-wrapper">
           <button
@@ -230,8 +240,13 @@ function App(): JSX.Element {
   const [showSkinSelector, setShowSkinSelector] = useState(false)
   const [pendingModpacks, setPendingModpacks] = useState<PendingModpack[]>([])
   const [selectedModpackId, setSelectedModpackId] = useState<string | null>(null)
+  const [javaWarning, setJavaWarning] = useState<JavaWarningDialogResult['source'] | null>(null)
   const activeLaunchRef = useRef<string | null>(null)
   const installingRef = useRef<string | null>(null)
+  // Monotonic launch sequence token — incremented on every launch attempt so
+  // terminal status events from a superseded attempt can be ignored.
+  const launchSeqRef = useRef(0)
+  const launchSeqByIdRef = useRef<Record<string, number>>({})
 
   const { modpacks, launchStatus, refresh, setLaunchStatus, removeLaunchStatus } =
     useModpackStore()
@@ -290,6 +305,10 @@ function App(): JSX.Element {
     (state: LaunchState) => {
       const id = activeLaunchRef.current
       if (!id) return
+      // Guard: ignore terminal events that belong to a superseded launch
+      // attempt (e.g. a stale 'idle' from an earlier failed launch).
+      const isTerminal = state.status === 'idle' || state.status === 'error'
+      if (isTerminal && launchSeqByIdRef.current[id] !== launchSeqRef.current) return
       if (state.status === 'idle') {
         setLaunchStatus(id, { state: 'idle' })
         activeLaunchRef.current = null
@@ -297,6 +316,7 @@ function App(): JSX.Element {
         setLaunchStatus(id, { state: 'playing' })
       } else if (state.status === 'error') {
         setLaunchStatus(id, { state: 'error' })
+        activeLaunchRef.current = null
       } else if (state.status === 'preparing_modpack') {
         setLaunchStatus(id, { state: 'preparing_modpack' })
       } else if (state.status === 'obfuscating') {
@@ -308,6 +328,15 @@ function App(): JSX.Element {
       }
     },
     [setLaunchStatus]
+  )
+
+  // Subscribe to Java warning requests from the main process
+  useIpcEvent(
+    (cb) => window.api.java.onShowWarning(cb),
+    (source: JavaWarningDialogResult['source']) => {
+      setJavaWarning(source)
+    },
+    []
   )
 
   const isCreator = settings ? session?.username === settings.creatorUsername : false
@@ -363,6 +392,8 @@ function App(): JSX.Element {
   }, [refresh])
 
   const handlePlay = useCallback(async (id: string) => {
+    const seq = ++launchSeqRef.current
+    launchSeqByIdRef.current[id] = seq
     activeLaunchRef.current = id
     setLaunchStatus(id, { state: 'preparing' })
     try {
@@ -375,9 +406,13 @@ function App(): JSX.Element {
         useRamDisk: s.useRamDisk
       })
     } catch (err: unknown) {
+      // A newer launch attempt superseded this one — don't clobber its state.
+      if (launchSeqByIdRef.current[id] !== launchSeqRef.current) return
       const message = err instanceof Error ? err.message : 'Launch failed'
-      setLaunchStatus(id, { state: 'error', progress: undefined })
+      const canceled = message.includes('LAUNCH_CANCELED') || message.toLowerCase().includes('cancel')
+      setLaunchStatus(id, canceled ? { state: 'idle' } : { state: 'error', progress: undefined })
       console.error('Launch error:', message)
+      activeLaunchRef.current = null
     }
   }, [setLaunchStatus])
 
@@ -513,6 +548,11 @@ function App(): JSX.Element {
     // activeLaunchRef se limpia cuando llega el evento LAUNCH_STATUS con status='idle'
   }, [])
 
+  const handleJavaWarningResponse = useCallback((result: JavaWarningDialogResult) => {
+    setJavaWarning(null)
+    window.api.java.respondWarning(result).catch(() => {})
+  }, [])
+
   return (
     <div
       style={{
@@ -615,6 +655,11 @@ function App(): JSX.Element {
           onSave={handleSkinSave}
           onClose={() => setShowSkinSelector(false)}
         />
+      )}
+
+      {/* ─── Java Warning Dialog ────────────────────────────── */}
+      {javaWarning && (
+        <JavaWarningDialog source={javaWarning} onClose={handleJavaWarningResponse} />
       )}
 
       {/* ─── Toast Container ────────────────────────────────── */}

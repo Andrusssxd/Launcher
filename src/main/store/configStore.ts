@@ -1,9 +1,8 @@
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
 import { join, dirname } from 'node:path'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import { z } from 'zod'
-import { encrypt, decrypt, isEncryptionAvailable } from '../crypto/crypto'
 import type { PendingModpack } from '../../shared/types'
 
 /**
@@ -64,11 +63,11 @@ type ValidatedAppSettings = z.infer<typeof appSettingsSchema>
 const TOKEN_PREFIX = 'enc:'
 
 function encryptToken(plaintext: string): string {
-  if (!isEncryptionAvailable()) {
+  if (!safeStorage.isEncryptionAvailable()) {
     return Buffer.from(plaintext, 'utf-8').toString('base64')
   }
-  const encrypted = encrypt(plaintext)
-  return `${TOKEN_PREFIX}${encrypted}`
+  const encrypted = safeStorage.encryptString(plaintext)
+  return `${TOKEN_PREFIX}${encrypted.toString('base64')}`
 }
 
 function decryptToken(stored: string): string | null {
@@ -76,14 +75,18 @@ function decryptToken(stored: string): string | null {
     return stored
   }
   const payload = stored.slice(TOKEN_PREFIX.length)
-  if (!isEncryptionAvailable()) {
+  if (!safeStorage.isEncryptionAvailable()) {
     try {
       return Buffer.from(payload, 'base64').toString('utf-8')
     } catch {
       return null
     }
   }
-  return decrypt(payload)
+  try {
+    return safeStorage.decryptString(Buffer.from(payload, 'base64'))
+  } catch {
+    return null
+  }
 }
 
 // ─── Simple JSON File Store ────────────────────────────

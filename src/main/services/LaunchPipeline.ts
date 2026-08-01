@@ -1,7 +1,7 @@
 import { spawn, ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, copyFileSync, createWriteStream } from 'fs'
-import { mkdir, rm, readdir, readFile, writeFile } from 'fs/promises'
-import { resolve, join, extname, delimiter } from 'path'
+import { existsSync, mkdirSync, copyFileSync, createWriteStream, readdirSync, rmSync, statSync } from 'fs'
+import { mkdir, rename, rm, readdir, readFile, writeFile } from 'fs/promises'
+import { resolve, join, extname, delimiter, basename } from 'path'
 import { tmpdir, homedir, totalmem } from 'os'
 import { app } from 'electron'
 import { Readable } from 'stream'
@@ -10,14 +10,19 @@ import treeKill from 'tree-kill'
 import { promisify } from 'util'
 import AdmZip from 'adm-zip'
 
-import type { AuthSession, LaunchState, LaunchHandle } from '../../shared/types'
+import type { AuthSession, LaunchState, LaunchHandle, ObfuscationProgress } from '../../shared/types'
 import type { ModpackMeta } from '../../shared/types'
 import { AppError, ErrorCode } from '../../shared/errors'
 import { getAllConfig } from '../store/configStore'
 import { setModpackActivity, clearModpackActivity } from './DiscordService'
 import { applyGameWindowProperties } from './GameWindowHelper'
+import { setLaunchContext } from '../ipc/libraries.ipc'
 
 const treeKillAsync = promisify(treeKill)
+
+// Module-level cache populated by buildClasspath() after downloading
+// the asset index from Mojang, then consumed by buildGameArgs().
+let cachedAssetIndexId: string | null = null
 
 // ─── JVM Arg Whitelist ──────────────────────────────────
 
@@ -64,6 +69,79 @@ function timestamp(): string {
   return now.toISOString().replace(/[:.]/g, '-')
 }
 
+// ─── Bounded Network / Cancel Helpers ───────────────────
+
+const DEFAULT_FETCH_TIMEOUT_MS = 30000
+const WATCHDOG_TIMEOUT_MS = 60000
+
+/**
+ * `fetch` with a hard timeout (AbortSignal.timeout, Node 18+).
+ * Returns the response plus the signal so callers can also abort a
+ * streaming body (e.g. `pipeline(..., { signal })`) with the same signal.
+ */
+export async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<{ res: Response; signal: AbortSignal }> {
+  const signal = options.signal ?? AbortSignal.timeout(timeoutMs)
+  const res = await fetch(url, { ...options, signal })
+  return { res, signal }
+}
+
+function throwIfCanceled(): void {
+  if (isCanceled) {
+    throw new AppError(ErrorCode.LAUNCH_CANCELED, 'Launch cancelled', false)
+  }
+}
+
+/**
+ * One-shot timer with a manual arm. The watchdog is armed only once the
+ * Java child has spawned (or a cancel is requested pre-spawn) and cleared
+ * when the child actually exits.
+ */
+export function createWatchdog(
+  timeoutMs: number,
+  onFire: () => void
+): { arm: () => void; clear: () => void } {
+  let timer: NodeJS.Timeout | null = null
+  const arm = (): void => {
+    if (timer) return
+    timer = setTimeout(onFire, timeoutMs)
+    timer.unref?.()
+  }
+  const clear = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = null
+  }
+  return { arm, clear }
+}
+
+/**
+ * Map a child-process exit to the SINGLE terminal launch state.
+ * - canceled -> idle (user intent, not a crash)
+ * - exit code 0 -> idle
+ * - anything else -> error (LAUNCH_CRASHED) — error is TERMINAL, no idle follows.
+ */
+export function buildExitTerminalState(
+  code: number | null,
+  signal: string | null,
+  canceled: boolean,
+  lastStderr: string
+): LaunchState {
+  if (canceled) return { status: 'idle' }
+  if (code === 0) return { status: 'idle' }
+  return {
+    status: 'error',
+    error: new AppError(
+      ErrorCode.LAUNCH_CRASHED,
+      `Minecraft exited with code ${code ?? 'null'}${signal ? ` (${signal})` : ''}. Crash log written to modpack directory.`,
+      true,
+      { exitCode: code, signal, lastStderr }
+    ).toJSON()
+  }
+}
+
 // ─── Classpath Assembly ─────────────────────────────────
 
 /**
@@ -78,10 +156,32 @@ function timestamp(): string {
  *
  * Returns [classpath entries, temp mods dir to decrypt to (or empty string)]
  */
+
+/**
+ * Atomic rename con retry para Windows.
+ * Windows Defender/antivirus puede retener un archivo recién escrito,
+ * causando EPERM/EBUSY/EACCES en el rename bajo paralelismo (batch de 50).
+ * Reintenta con backoff lineal solo en win32.
+ */
+async function atomicRename(src: string, dest: string, retries = 5): Promise<void> {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      await rename(src, dest)
+      return
+    } catch (err: any) {
+      const retryable =
+        process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(err?.code ?? '')
+      if (!retryable || attempt === retries) throw err
+      await new Promise((r) => setTimeout(r, 100 * attempt))
+    }
+  }
+}
+
 async function buildClasspath(
   modpackDir: string,
   onLog: (line: string, level: 'stdout' | 'stderr') => void,
-  mcVersion?: string
+  mcVersion?: string,
+  onProgress?: (progress: ObfuscationProgress) => void
 ): Promise<[string[], string]> {
   const jars: string[] = []
   const seen = new Set<string>()
@@ -292,15 +392,16 @@ async function buildClasspath(
   }
 
   async function downloadFile(url: string, dest: string): Promise<void> {
-    const res = await fetch(url)
+    const { res, signal } = await fetchWithTimeout(url)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     if (!res.body) throw new Error(`Empty response`)
     const ws = createWriteStream(dest)
-    await pipeline(Readable.fromWeb(res.body as any), ws)
+    await pipeline(Readable.fromWeb(res.body as any), ws, { signal })
   }
 
   if (mcVersion) {
     console.log(`[Launch] buildClasspath: entering version manifest block, mcVersion=${mcVersion}`)
+    onProgress?.({ layer: 'launch', progress: 10, message: 'Verificando versión de Minecraft...' })
     // Search all known library roots: home .minecraft, AppData .minecraft, CurseForge
     const appData = app.getPath('appData') // %APPDATA% on Windows
     const systemRoots = [
@@ -334,7 +435,7 @@ async function buildClasspath(
       for (const r of systemRoots) onLog(`[Launch]   root: ${r}`, 'stdout')
       try {
         onLog('[Launch] Downloading version manifest from launchermeta.mojang.com...', 'stdout')
-        const metaRes = await fetch('https://launchermeta.mojang.com/mc/game/version_manifest_v2.json')
+        const { res: metaRes } = await fetchWithTimeout('https://launchermeta.mojang.com/mc/game/version_manifest_v2.json')
         if (!metaRes.ok) {
           onLog(`[Launch] Version manifest HTTP ${metaRes.status}`, 'stderr')
         } else {
@@ -343,7 +444,7 @@ async function buildClasspath(
           if (!vEntry?.url) {
             onLog(`[Launch] Version ${mcVersion} not found in manifest`, 'stderr')
           } else {
-            const verRes = await fetch(vEntry.url)
+            const { res: verRes } = await fetchWithTimeout(vEntry.url)
             if (!verRes.ok) {
               onLog(`[Launch] Version JSON HTTP ${verRes.status}`, 'stderr')
             } else {
@@ -360,6 +461,105 @@ async function buildClasspath(
       }
     }
     onLog(`[Launch] Version manifest ${versionManifest ? 'FOUND' : 'MISSING'}, mcLibsRoot=${mcLibsRoot}`, 'stdout')
+    onProgress?.({ layer: 'launch', progress: 25, message: 'Resolviendo bibliotecas...' })
+
+    // ─── Download asset index if available ────────────────
+    if (versionManifest?.assetIndex?.url) {
+      const ai = versionManifest.assetIndex
+
+      // Resolve assetsDir — misma lógica que buildGameArgs()
+      const minecraftData = app.getPath('appData')
+      const modpackAssets = resolve(join(modpackDir, 'assets'))
+      const assetsDir = existsSync(modpackAssets) ? modpackAssets : join(minecraftData, '.minecraft', 'assets')
+      const indexesDir = join(assetsDir, 'indexes')
+      const aiPath = join(indexesDir, `${ai.id}.json`)
+
+      if (!existsSync(aiPath)) {
+        try {
+          onLog(`[Launch] Downloading asset index: ${ai.id}`, 'stdout')
+          await mkdir(indexesDir, { recursive: true })
+          const { res } = await fetchWithTimeout(ai.url)
+          if (res.ok) {
+            const text = await res.text()
+            await writeFile(aiPath, text)
+            onLog(`[Launch] Asset index ${ai.id} saved to ${aiPath}`, 'stdout')
+          } else {
+            onLog(`[Launch] Asset index HTTP ${res.status}`, 'stdout')
+          }
+        } catch (err) {
+          onLog(`[Launch] Asset index download threw: ${err instanceof Error ? err.message : err}`, 'stderr')
+        }
+      } else {
+        onLog(`[Launch] Asset index ${ai.id} already cached`, 'stdout')
+      }
+      // Store the real asset index ID from Mojang (may differ from mcVersion)
+      cachedAssetIndexId = ai.id
+
+      // ─── Download asset objects (sound files, textures, etc.) ───
+      const objectsDir = join(assetsDir, 'objects')
+      const baseUrl = 'https://resources.download.minecraft.net'
+      try {
+        const indexContent = await readFile(aiPath, 'utf-8')
+        const indexJson = JSON.parse(indexContent)
+        const objects: Record<string, { hash: string; size: number }> = indexJson.objects || {}
+        const objectKeys = Object.keys(objects)
+        onLog(`[Launch] Asset index has ${objectKeys.length} objects to verify`, 'stdout')
+
+        let verifiedObjs = 0
+        let downloadedObjs = 0
+        let failedObjs = 0
+        const BATCH_SIZE = 50
+
+        for (let i = 0; i < objectKeys.length; i += BATCH_SIZE) {
+          throwIfCanceled()
+          const batch = objectKeys.slice(i, i + BATCH_SIZE)
+          const tasks = batch.map(async (key) => {
+            const obj = objects[key]
+            if (!obj?.hash) return
+            const subDir = obj.hash.substring(0, 2)
+            const objPath = join(objectsDir, subDir, obj.hash)
+            if (existsSync(objPath)) {
+              try {
+                const st = statSync(objPath)
+                if (st.size === obj.size) {
+                  verifiedObjs++
+                  return
+                }
+              } catch { /* re-download */ }
+            }
+            // Missing or wrong size — download to temp then rename atomically
+            const url = `${baseUrl}/${subDir}/${obj.hash}`
+            const tmpPath = join(objectsDir, subDir, `.tmp.${process.pid}-${Date.now()}`)
+            try {
+              await mkdir(join(objectsDir, subDir), { recursive: true })
+              const { res, signal } = await fetchWithTimeout(url)
+              if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
+              await pipeline(Readable.fromWeb(res.body as any), createWriteStream(tmpPath), { signal })
+              // Atomic rename con retry (Windows Defender race)
+              await atomicRename(tmpPath, objPath)
+              downloadedObjs++
+            } catch (err) {
+              failedObjs++
+              onLog(
+                `[Launch] Asset object failed: ${obj.hash?.slice(0, 8)}… ` +
+                  `${err instanceof Error ? err.message : err}`,
+                'stderr',
+              )
+              // Clean up orphaned tmp on failure
+              try { rmSync(tmpPath, { force: true }) } catch { /* best-effort */ }
+            }
+          })
+          await Promise.all(tasks)
+        }
+        onLog(
+          `[Launch] Assets: ${verifiedObjs} verified, ${downloadedObjs} downloaded, ${failedObjs} failed`,
+          'stdout',
+        )
+      } catch (err) {
+        onLog(`[Launch] Asset objects sync threw: ${err instanceof Error ? err.message : err}`, 'stderr')
+      }
+    }
+    onProgress?.({ layer: 'launch', progress: 45, message: 'Verificando archivos de assets...' })
 
     if (versionManifest) {
       const platformTag = process.platform === 'win32' ? 'windows'
@@ -376,6 +576,7 @@ async function buildClasspath(
       console.log(`[Launch] Version manifest has ${totalManifestLibs} library entries`)
 
       for (const lib of allLibEntries) {
+        throwIfCanceled()
         const artifact = lib.downloads?.artifact
         if (!artifact?.path) continue
         if (artifact.path.includes('natives-') && !artifact.path.includes(`natives-${platformTag}`)) continue
@@ -437,6 +638,7 @@ async function buildClasspath(
 
       console.log(`[Launch] Libs: ${totalLibs} total (eligible), ${foundLibs} found, ${downloadedLibs} downloaded, ${failedLibs} failed (from ${totalManifestLibs} manifest entries)`)
       onLog(`[Launch] Libs: ${totalLibs} total, ${foundLibs} found, ${downloadedLibs} downloaded, ${failedLibs} failed`, 'stdout')
+      onProgress?.({ layer: 'launch', progress: 70, message: 'Ensamblando classpath...' })
 
       // If no .kilt/ (Kilt-processed), add the vanilla client JAR directly
       const kiltDir = join(modpackDir, '.kilt')
@@ -617,9 +819,10 @@ async function buildClasspath(
           l.name?.startsWith('org.lwjgl') && !l.name?.includes('natives')
         ) || []
         for (const lib of lwjglLibs) {
+          throwIfCanceled()
           const artifact = lib.downloads?.artifact
           if (!artifact?.path || !artifact?.url) continue
-          const destPath = join(managedLibsDir, 'libraries', artifact.path)
+          const destPath = join(managedLibsDir, artifact.path)
           try {
             if (!existsSync(destPath)) {
               await ensureLibraryDir(artifact.path.replace(/\/[^/]+\.jar$/, ''))
@@ -640,6 +843,7 @@ async function buildClasspath(
           l.name?.includes(platformTag)
         ) || []
         for (const lib of lwjglNatives) {
+          throwIfCanceled()
           const classifier = lib.downloads?.classifiers?.[`natives-${platformTag}`]
           if (!classifier?.path || !classifier?.url) continue
           const destPath = join(managedLibsDir, classifier.path)
@@ -728,18 +932,26 @@ async function extractNatives(modpackDir: string): Promise<string> {
   await mkdir(nativesDir, { recursive: true })
   tempDirs.push(nativesDir)
 
+  const managedLibsDir = join(app.getPath('userData'), 'libraries')
   const libsDir = join(modpackDir, 'libraries')
-  if (!existsSync(libsDir)) return nativesDir
 
+  // Collect native JARs from both modpack libraries and managed libraries
+  const nativeJars: string[] = [
+    ...collectNativeJars(libsDir),
+    ...collectNativeJars(managedLibsDir),
+  ]
+
+  // Dedup by filename (same JAR may appear in both dirs or multiple versions)
+  const seen = new Set<string>()
   const nativeExts = new Set(['.dll', '.so', '.dylib', '.jnilib'])
-  const entries = await readdir(libsDir, { withFileTypes: true })
 
-  for (const entry of entries) {
-    if (!entry.isFile() || !extname(entry.name).toLowerCase().startsWith('.jar')) continue
-    if (!entry.name.includes('natives-')) continue
+  for (const jarPath of nativeJars) {
+    const name = basename(jarPath).toLowerCase()
+    if (seen.has(name)) continue
+    seen.add(name)
 
     try {
-      const zip = new AdmZip(join(libsDir, entry.name))
+      const zip = new AdmZip(jarPath)
       const zipEntries = zip.getEntries()
 
       for (const zipEntry of zipEntries) {
@@ -815,13 +1027,18 @@ function buildGameArgs(
     ? modpackAssets
     : join(minecraftData, '.minecraft', 'assets')
 
-  // Asset index — minor patch versions reuse the major version's index
-  let assetIndex = manifest.mcVersion
-  if (assetIndex && !existsSync(join(minecraftData, '.minecraft', 'assets', 'indexes', `${assetIndex}.json`))) {
-    const majorVer = assetIndex.replace(/\.\d+$/, '')
-    const majorIndex = join(minecraftData, '.minecraft', 'assets', 'indexes', `${majorVer}.json`)
-    if (existsSync(majorIndex)) {
-      assetIndex = majorVer
+  // Asset index — use the real ID from Mojang manifest if downloaded,
+  // otherwise fall back to mcVersion (with major-version fallback).
+  let assetIndex = cachedAssetIndexId || manifest.mcVersion
+  if (assetIndex && !existsSync(join(assetsDir, 'indexes', `${assetIndex}.json`))) {
+    // Try extracting the base major version (e.g. "1.21.1" → "1.21")
+    const parts = assetIndex.split('.')
+    const majorVer = parts.length >= 3 ? `${parts[0]}.${parts[1]}` : null
+    if (majorVer) {
+      const majorIndex = join(assetsDir, 'indexes', `${majorVer}.json`)
+      if (existsSync(majorIndex)) {
+        assetIndex = majorVer
+      }
     }
   }
 
@@ -869,6 +1086,10 @@ export async function launchModpack(
 ): Promise<LaunchHandle> {
   isCanceled = false
   cleanupDone = false
+  cachedAssetIndexId = null
+
+  // Set launch context for LibraryVerifier launch guard + Fabric detection
+  setLaunchContext(manifest.mcVersion || null, true, modpackDir)
 
   onStatus({ status: 'preparing_modpack' })
 
@@ -880,9 +1101,27 @@ export async function launchModpack(
     config = { ...config, memory: maxSafeMem }
   }
 
+  // 0b. Fabric .tmp cleanup — remove leftover temp files from crashed Fabric launches
+  const remappedJarsDir = join(modpackDir, '.fabric', 'remappedJars')
+  if (existsSync(remappedJarsDir)) {
+    try {
+      const entries = readdirSync(remappedJarsDir)
+      for (const entry of entries) {
+        if (entry.endsWith('.tmp')) {
+          rmSync(join(remappedJarsDir, entry), { force: true })
+        }
+      }
+    } catch { /* best-effort */ }
+  }
+
   // 1. Build classpath
   // 1. Build classpath (mods are decrypted separately to temp dir)
-  const [classpathJars, decryptedModsDir] = await buildClasspath(modpackDir, onLog, manifest.mcVersion)
+  const [classpathJars, decryptedModsDir] = await buildClasspath(
+    modpackDir,
+    onLog,
+    manifest.mcVersion,
+    (progress) => onStatus({ status: 'obfuscating', progress })
+  )
   if (classpathJars.length === 0) {
     throw new AppError(
       ErrorCode.LAUNCH_SPAWN_FAILED,
@@ -1004,10 +1243,21 @@ export async function launchModpack(
   }
 
   // 7. Spawn
+  if (isCanceled) {
+    throw new AppError(ErrorCode.LAUNCH_CANCELED, 'Launch cancelled', false)
+  }
   onStatus({ status: 'launching' })
 
   console.log(`[Launch] javaPath=${config.javaPath}, gameDir=${config.gameDir}, memory=${config.memory}M`)
   console.log(`[Launch] argFile=${argFile}, classpath length=${classpath.length}`)
+
+  // Terminal status guard — exactly ONE terminal event (idle/error) per launch.
+  let terminalSent = false
+  const sendTerminal = (state: LaunchState): void => {
+    if (terminalSent) return
+    terminalSent = true
+    onStatus(state)
+  }
 
   let child: ChildProcess
   try {
@@ -1026,7 +1276,7 @@ export async function launchModpack(
       true,
       { javaPath: config.javaPath, error: message }
     )
-    onStatus({ status: 'error', error: appErr.toJSON() })
+    sendTerminal({ status: 'error', error: appErr.toJSON() })
     throw appErr
   }
 
@@ -1102,46 +1352,53 @@ export async function launchModpack(
     }
   }
 
+  let armWatchdog: () => void = () => {}
+
   const exitPromise = new Promise<number | null>((resolveExit) => {
+    // Watchdog — bounds how long we wait for the child to actually exit
+    // after a cancel/kill request. If neither 'exit' nor 'error' fires in
+    // time, force a terminal error state and settle the promise.
+    const watchdog = createWatchdog(WATCHDOG_TIMEOUT_MS, () => {
+      isCanceled = true
+      const appErr = new AppError(
+        ErrorCode.LAUNCH_TIMEOUT,
+        `Java process did not exit within ${WATCHDOG_TIMEOUT_MS / 1000}s of being stopped. Killed by watchdog.`,
+        true
+      )
+      sendTerminal({ status: 'error', error: appErr.toJSON() })
+      onLog(`[Launch] Watchdog: no exit within ${WATCHDOG_TIMEOUT_MS / 1000}s, killing process`, 'stderr')
+      killProcess(onLog).catch(() => {})
+      resolveExit(null)
+    })
+    armWatchdog = watchdog.arm
+    const clearWatchdog = watchdog.clear
+
     child.on('exit', async (code, signal) => {
       console.log(`[Launch] Process exited: code=${code}, signal=${signal}`)
       onLog(`Java process exited (code: ${code}, signal: ${signal})`, 'stdout')
 
       // Clear Discord Rich Presence (reverts to launcher idle)
       clearModpackActivity()
+      clearWatchdog()
 
-      if (isCanceled) {
-        await cleanup()
-        onStatus({ status: 'idle' })
-        resolveExit(code)
-        return
-      }
+      const lastStderr = stderrLines.slice(-50).join('\n')
+      const terminal = buildExitTerminalState(code, signal, isCanceled, lastStderr)
 
-      if (code === 0) {
-        await cleanup()
-        onStatus({ status: 'idle' })
-        resolveExit(code)
-      } else {
+      if (terminal.status === 'error') {
         await writeCrashLog(code, signal)
-        const lastStderr = stderrLines.slice(-50).join('\n')
         console.error(`[Launch] CRASH (exit code ${code}). Stderr:\n${lastStderr || '(empty)'}`)
-        const appErr = new AppError(
-          ErrorCode.LAUNCH_CRASHED,
-          `Minecraft exited with code ${code}${signal ? ` (${signal})` : ''}. Crash log written to modpack directory.`,
-          true,
-          { exitCode: code, signal, lastStderr }
-        )
         onLog('─── Last 50 stderr lines ───', 'stderr')
         for (const line of stderrLines.slice(-50)) {
           onLog(line, 'stderr')
         }
         onLog('────────────────────────────', 'stderr')
-        onLog(appErr.userMessage, 'stderr')
-        onStatus({ status: 'error', error: appErr.toJSON() })
-        await cleanup()
-        onStatus({ status: 'idle' })
-        resolveExit(code)
+        onLog(terminal.error.userMessage, 'stderr')
       }
+
+      await cleanup()
+      setLaunchContext(null, false)
+      sendTerminal(terminal)
+      resolveExit(code)
 
       currentProcess = null
       currentPid = null
@@ -1150,6 +1407,7 @@ export async function launchModpack(
     child.on('error', async (err) => {
       console.error(`[Launch] Process error event: ${err.message}`)
       onLog(`Process error: ${err.message}`, 'stderr')
+      clearWatchdog()
       if (!isCanceled) {
         const appErr = new AppError(
           ErrorCode.LAUNCH_SPAWN_FAILED,
@@ -1157,7 +1415,9 @@ export async function launchModpack(
           true,
           { error: err.message }
         )
-        onStatus({ status: 'error', error: appErr.toJSON() })
+        sendTerminal({ status: 'error', error: appErr.toJSON() })
+      } else {
+        sendTerminal({ status: 'idle' })
       }
       await cleanup()
       currentProcess = null
@@ -1181,6 +1441,7 @@ export async function launchModpack(
     exitCode: exitPromise,
     cancel: () => {
       isCanceled = true
+      armWatchdog()
       killProcess(onLog).catch(() => {})
     }
   }
@@ -1204,9 +1465,12 @@ async function killProcess(
 }
 
 /**
- * Cancel a running launch — kills the Java process tree.
+ * Cancel a running launch — marks the launch as canceled and kills the
+ * Java process tree. `isCanceled` is consulted by the pre-spawn network
+ * and classpath phases so a cancel during download aborts immediately.
  */
 export function cancelLaunch(): void {
+  isCanceled = true
   killProcess().catch(() => {})
 }
 
@@ -1231,4 +1495,30 @@ export function resetLaunchState(): void {
   currentPid = null
   cleanupDone = false
   isCanceled = false
+}
+
+// ─── Native JAR Collector ─────────────────────────────
+
+/**
+ * Collect native JARs (*natives-*.jar) from a directory.
+ * Used by extractNatives to find LWJGL native DLLs/SO/DYLIBs.
+ * Filters by current platform to avoid extracting natives from other OSes.
+ */
+export function collectNativeJars(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  const platformTag = process.platform === 'win32' ? 'windows'
+    : process.platform === 'darwin' ? 'macos'
+    : 'linux'
+  const results: string[] = []
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isFile() || !extname(entry.name).toLowerCase().startsWith('.jar')) continue
+      if (!entry.name.includes(`natives-${platformTag}`)) continue
+      results.push(join(dir, entry.name))
+    }
+  } catch {
+    // best-effort
+  }
+  return results
 }

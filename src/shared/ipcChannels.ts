@@ -10,6 +10,7 @@ import type {
   LaunchConfig,
   LaunchHandle,
   LaunchState,
+  LibraryVerifyResult,
   ModpackEntry,
   ModpackMeta,
   ModpackUpdateInfo,
@@ -74,6 +75,10 @@ export const MODPACK_UPDATE_BY_CODE = 'modpack:update-by-code'
 export const MODPACK_GET_PENDING = 'modpack:get-pending'
 export const MODPACK_SET_PENDING = 'modpack:set-pending'
 
+// ─── Libraries Channels ─────────────────────────────────
+
+export const LIBRARIES_VERIFY = 'libraries:verify'
+
 // ─── Skin Channels ──────────────────────────────────────
 
 export const SKIN_SELECT_FILE = 'skin:select-file'
@@ -132,6 +137,7 @@ export interface Channels {
     [UPDATER_INSTALL]: void
     [SKIN_SELECT_FILE]: void
     [SKIN_READ_BASE64]: string
+    [LIBRARIES_VERIFY]: void
   }
   response: {
     [AUTH_LOGIN]: AuthSession
@@ -166,6 +172,7 @@ export interface Channels {
     [UPDATER_INSTALL]: void
     [SKIN_SELECT_FILE]: string | null
     [SKIN_READ_BASE64]: string
+    [LIBRARIES_VERIFY]: LibraryVerifyResult
   }
   event: {
     [LAUNCH_STATUS]: LaunchState

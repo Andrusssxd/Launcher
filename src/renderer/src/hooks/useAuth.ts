@@ -65,6 +65,9 @@ declare global {
         version: () => Promise<string>
         platform: () => NodeJS.Platform
       }
+      libraries: {
+        verifyFiles: () => Promise<import('../../../shared/types').LibraryVerifyResult>
+      }
     }
   }
 }

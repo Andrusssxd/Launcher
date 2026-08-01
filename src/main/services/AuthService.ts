@@ -129,6 +129,7 @@ export async function startMicrosoftLogin(): Promise<PremiumSession> {
   } catch (err: unknown) {
     if (err instanceof AppError) throw err
     const message = err instanceof Error ? err.message : 'Error desconocido durante la autenticación'
+    console.error('[MSMC] Login error:', err)
     throw new AppError(ErrorCode.AUTH_LOGIN_FAILED, message, true)
   }
 }

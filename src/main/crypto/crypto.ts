@@ -27,7 +27,6 @@ const HKDF_SALT = 'MinecraftLauncher:v1' // static domain salt
  * safeStorage key itself.
  */
 function deriveKey(): Buffer {
-  // getEncryptionKey() is available at runtime in Electron 28+ but may not be in types
   const raw = (safeStorage as any).getEncryptionKey()
   if (!raw) {
     throw new Error(

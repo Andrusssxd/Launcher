@@ -268,3 +268,11 @@ export interface AppErrorJson {
   recoverable: boolean
   details?: Record<string, unknown>
 }
+
+// ─── Library Verification ───────────────────────────────
+
+export interface LibraryVerifyResult {
+  verified: number
+  redownloaded: number
+  failed: number
+}

@@ -19,8 +19,8 @@ let mainWindow: BrowserWindow | null = null
 function createWindow(): void {
   // Set Content-Security-Policy dynamically (relaxed in dev, strict in prod)
   const csp = is.dev
-    ? "default-src 'self'; script-src 'self' http://localhost:* 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' https: data:; media-src 'self'; connect-src 'self' ws://localhost:* http://localhost:* https:; font-src 'self' fonts.googleapis.com fonts.gstatic.com"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' https: data:; media-src 'self'; connect-src 'self' https:; font-src 'self' fonts.googleapis.com fonts.gstatic.com"
+    ? "default-src 'self'; script-src 'self' http://localhost:* 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' https: data:; media-src 'self'; connect-src 'self' ws://localhost:* http://localhost:* https:; font-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' https: data:; media-src 'self'; connect-src 'self' https:; font-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com"
 
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -28,6 +28,12 @@ function createWindow(): void {
     title: 'OptoLauncher',
     icon: APP_ICON,
     show: false,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#14141a',
+      symbolColor: '#a0a0a8',
+      height: 32
+    },
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -36,8 +42,12 @@ function createWindow(): void {
     }
   })
 
-  // Apply CSP
+  // Apply CSP only to the main window, NOT to MSMC's login BrowserWindow
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+    if (!mainWindow || details.webContentsId !== mainWindow.webContents.id) {
+      callback({ responseHeaders: details.responseHeaders })
+      return
+    }
     callback({
       responseHeaders: {
         ...details.responseHeaders,

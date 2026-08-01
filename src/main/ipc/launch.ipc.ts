@@ -19,7 +19,8 @@ import { getModpack } from '../services/ModpackManager'
 import { ensureJava, detectJavaVersions } from '../services/JavaManager'
 import { getSession } from '../services/AuthService'
 import { getConfig, getAllConfig } from '../store/configStore'
-import { launchModpack } from '../services/LaunchPipeline'
+import { launchModpack, cancelLaunch } from '../services/LaunchPipeline'
+import { AppError, ErrorCode } from '../../shared/errors'
 
 // ─── Helpers ────────────────────────────────────────────
 
@@ -34,6 +35,10 @@ function emitToRenderers(channel: string, data: unknown): void {
 // ─── State ──────────────────────────────────────────────
 
 let activeLaunchHandle: LaunchHandle | null = null
+
+// ─── Constants ──────────────────────────────────────────
+
+const JAVA_WARNING_TIMEOUT_MS = 15000
 
 // ─── Java Resolution with Warning Dialog ────────────────
 
@@ -55,6 +60,13 @@ export async function resolveJavaForLaunch(
   configJavaPath: string | null | undefined,
   showWarning: (source: JavaWarningDialogResult['source']) => Promise<JavaWarningDialogResult>
 ): Promise<string | null> {
+  // Step 0: Explicitly configured Java path wins — validate it exists, use it as-is.
+  // The user deliberately selected it in Settings, so we honor it even if it does not
+  // match the required version (a mismatch warning would be redundant here).
+  if (configJavaPath && existsSync(configJavaPath)) {
+    return configJavaPath
+  }
+
   // Step 1: Try to find Java meeting the required version
   const javaPath = await ensureJava(requiredVersion)
   if (javaPath) return javaPath
@@ -88,34 +100,47 @@ export async function resolveJavaForLaunch(
  * Show a Java warning dialog via the renderer and wait for the response.
  *
  * Sends the warning data via IPC event and awaits the user's choice
- * through the java:warning-response channel.
+ * through the java:warning-response channel. Bounded by a hard timeout so a
+ * missing/broken renderer listener can never deadlock the launch flow.
  */
 export function showJavaWarningDialog(
   source: JavaWarningDialogResult['source']
 ): Promise<JavaWarningDialogResult> {
   return new Promise((resolve) => {
-    const handler = (_event: Electron.IpcMainInvokeEvent, result: JavaWarningDialogResult): void => {
+    let settled = false
+    let timer: NodeJS.Timeout | undefined
+
+    const settle = (result: JavaWarningDialogResult): void => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
       try {
         ipcMain.removeHandler(JAVA_WARNING_RESPONSE)
       } catch {
-        // May already be removed
+        // Handler already removed — nothing to clean up
       }
       resolve(result)
     }
 
-    ipcMain.handle(JAVA_WARNING_RESPONSE, handler)
+    // Hard timeout — treat a silent renderer as an implicit cancel.
+    timer = setTimeout(() => {
+      settle({ action: 'cancel', source })
+    }, JAVA_WARNING_TIMEOUT_MS)
 
-    const win = BrowserWindow.getFocusedWindow()
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(JAVA_SHOW_WARNING, source)
-    } else {
-      try {
-        ipcMain.removeHandler(JAVA_WARNING_RESPONSE)
-      } catch {
-        // ignore
-      }
-      resolve({ action: 'cancel', source })
+    const handler = (_event: Electron.IpcMainInvokeEvent, result: JavaWarningDialogResult): void => {
+      settle(result)
     }
+
+    try {
+      ipcMain.handle(JAVA_WARNING_RESPONSE, handler)
+    } catch {
+      // A previous dialog never settled and still owns the channel — do not
+      // override it; resolve this one as cancel instead of leaking a handler.
+      settle({ action: 'cancel', source })
+      return
+    }
+
+    emitToRenderers(JAVA_SHOW_WARNING, source)
   })
 }
 
@@ -152,15 +177,25 @@ export function registerLaunchIpc(): void {
       if (!javaPath) {
         // User cancelled the warning dialog — abort launch
         emitToRenderers(LAUNCH_STATUS, { status: 'idle' })
-        throw new Error('Launch cancelled by user')
+        throw new AppError(ErrorCode.LAUNCH_CANCELED, 'Launch cancelled by user', false)
       }
+
+      // Register a provisional handle BEFORE the (potentially slow) launch
+      // pipeline runs, so a cancel arriving mid-build/mid-download is honored.
+      // It forwards to cancelLaunch() until the real handle is available.
+      const handle: LaunchHandle = {
+        pid: 0,
+        exitCode: new Promise<number | null>(() => {}),
+        cancel: () => cancelLaunch(),
+      }
+      activeLaunchHandle = handle
 
       // Determine game directory
       const settings = getAllConfig()
       const gameDir = config.gameDir || modpack.dir
 
       // Launch!
-      const handle = await launchModpack(
+      const realHandle = await launchModpack(
         session,
         modpack.dir,
         modpack.manifest,
@@ -180,10 +215,19 @@ export function registerLaunchIpc(): void {
         }
       )
 
-      activeLaunchHandle = handle
-      return { pid: handle.pid }
+      // Swap the provisional handle for the real one (keeps the reference alive).
+      handle.pid = realHandle.pid
+      handle.exitCode = realHandle.exitCode
+      handle.cancel = realHandle.cancel
+
+      return { pid: realHandle.pid }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
+      if (err instanceof AppError && err.code === ErrorCode.LAUNCH_CANCELED) {
+        // Cancel is not a failure — end the launch state on idle, not error.
+        emitToRenderers(LAUNCH_STATUS, { status: 'idle' })
+        throw new Error(`[${ErrorCode.LAUNCH_CANCELED}] ${msg}`)
+      }
       emitToRenderers(LAUNCH_STATUS, {
         status: 'error',
         error: { code: 'LAUNCH_FAILED', userMessage: msg, recoverable: true },

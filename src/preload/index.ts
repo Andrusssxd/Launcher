@@ -18,7 +18,8 @@ import {
   JAVA_SHOW_WARNING,
   JAVA_WARNING_RESPONSE,
   SKIN_SELECT_FILE,
-  SKIN_READ_BASE64
+  SKIN_READ_BASE64,
+  LIBRARIES_VERIFY
 } from '../shared/ipcChannels'
 import type {
   ModpackEntry,
@@ -32,6 +33,7 @@ import type {
   AuthSession,
   JavaInstallation,
   JavaWarningDialogResult,
+  LibraryVerifyResult,
   PendingModpack
 } from '../shared/types'
 
@@ -111,6 +113,9 @@ const api = {
   app: {
     version: (): Promise<string> => ipcRenderer.invoke('app:version'),
     platform: (): NodeJS.Platform => process.platform
+  },
+  libraries: {
+    verifyFiles: (): Promise<LibraryVerifyResult> => ipcRenderer.invoke(LIBRARIES_VERIFY),
   }
 }
 

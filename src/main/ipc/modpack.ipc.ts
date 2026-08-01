@@ -95,11 +95,22 @@ async function extractEntryWithRetry(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       zip.extractEntryTo(entry, destDir, true, true)
+
+      // Verify the file actually exists after extraction.
+      // AdmZip can silently fail or create 0-byte stub files on corrupt entries,
+      // so check by entryName rather than assuming success.
+      const targetPath = join(destDir, entry.entryName)
+      if (!existsSync(targetPath)) {
+        throw Object.assign(new Error(`File not found after extraction`), { code: 'ENOENT' })
+      }
+
       return
     } catch (err: any) {
-      if (err?.code === 'EPERM') {
+      const code = err?.code ?? ''
+
+      if (code === 'EPERM' || code === 'ENOENT' || code === 'EBUSY') {
         console.warn(
-          `[ModpackIPC] EPERM extracting "${entry.entryName}", attempt ${attempt + 1}/${maxRetries + 1}`
+          `[ModpackIPC] ${code} extracting "${entry.entryName}", attempt ${attempt + 1}/${maxRetries + 1}`
         )
         if (attempt < maxRetries) {
           // Exponential-ish backoff: 50ms, 150ms, 350ms
@@ -108,7 +119,7 @@ async function extractEntryWithRetry(
         }
         // Final attempt failed — log and skip (don't silently swallow)
         console.error(
-          `[ModpackIPC] SKIPPED "${entry.entryName}" after ${maxRetries + 1} EPERM failures`
+          `[ModpackIPC] SKIPPED "${entry.entryName}" after ${maxRetries + 1} ${code} failures`
         )
         return
       }
@@ -218,19 +229,30 @@ export function registerModpackIpc(): void {
 
         const mods = (await readdirAsync(modsDir)).filter((f) => f.endsWith('.jar'))
         const mapping: Record<string, string> = {}
+        let skipped = 0
 
         for (const mod of mods) {
+          const modPath = join(modsDir, mod)
+          // Skip if the file doesn't actually exist on disk (corrupt zip / Windows Defender race)
+          if (!existsSync(modPath)) {
+            console.warn(`[ModpackIPC] SKIPPING missing mod file: ${modPath}`)
+            skipped++
+            continue
+          }
           const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
           const datName = `${hash}.dat`
           const iv = randomBytes(12)
           const cipher = createCipheriv('aes-256-gcm', key, iv)
-          const jarData = await readFileSync(join(modsDir, mod))
+          const jarData = await readFileSync(modPath)
           const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
           const tag = cipher.getAuthTag()
           // Store: iv (12) + tag (16) + encrypted data
           await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
-          await unlink(join(modsDir, mod)).catch(() => {})
+          await unlink(modPath).catch(() => {})
           mapping[mod] = datName
+        }
+        if (skipped > 0) {
+          console.warn(`[ModpackIPC] Encrypted ${mods.length - skipped}/${mods.length} mods (${skipped} missing)`)
         }
 
         // Save mapping + salt for decryption at launch
@@ -445,18 +467,28 @@ export function registerModpackIpc(): void {
 
         const mods = (await readdirAsync(modsDir)).filter((f) => f.endsWith('.jar'))
         const mapping: Record<string, string> = {}
+        let skipped = 0
 
         for (const mod of mods) {
+          const modPath = join(modsDir, mod)
+          if (!existsSync(modPath)) {
+            console.warn(`[ModpackIPC] SKIPPING missing mod file: ${modPath}`)
+            skipped++
+            continue
+          }
           const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
           const datName = `${hash}.dat`
           const iv = randomBytes(12)
           const cipher = createCipheriv('aes-256-gcm', key, iv)
-          const jarData = await readFileSync(join(modsDir, mod))
+          const jarData = await readFileSync(modPath)
           const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
           const tag = cipher.getAuthTag()
           await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
-          await unlink(join(modsDir, mod)).catch(() => {})
+          await unlink(modPath).catch(() => {})
           mapping[mod] = datName
+        }
+        if (skipped > 0) {
+          console.warn(`[ModpackIPC] Updated: encrypted ${mods.length - skipped}/${mods.length} mods (${skipped} missing)`)
         }
 
         await writeFileAsync(join(hiddenDir, '.bin'), JSON.stringify({
