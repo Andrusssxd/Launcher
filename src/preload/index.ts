@@ -15,6 +15,7 @@ import {
   LAUNCH_PLAY,
   LAUNCH_CANCEL,
   LAUNCH_STATUS,
+  WINDOW_ERROR,
   JAVA_SHOW_WARNING,
   JAVA_WARNING_RESPONSE,
   SKIN_SELECT_FILE,
@@ -34,7 +35,8 @@ import type {
   JavaInstallation,
   JavaWarningDialogResult,
   LibraryVerifyResult,
-  PendingModpack
+  PendingModpack,
+  WindowErrorPayload
 } from '../shared/types'
 
 const api = {
@@ -112,7 +114,15 @@ const api = {
   },
   app: {
     version: (): Promise<string> => ipcRenderer.invoke('app:version'),
-    platform: (): NodeJS.Platform => process.platform
+    platform: (): NodeJS.Platform => process.platform,
+    onWindowError: (callback: (payload: WindowErrorPayload) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: WindowErrorPayload
+      ) => callback(payload)
+      ipcRenderer.on(WINDOW_ERROR, handler)
+      return () => ipcRenderer.removeListener(WINDOW_ERROR, handler)
+    }
   },
   libraries: {
     verifyFiles: (): Promise<LibraryVerifyResult> => ipcRenderer.invoke(LIBRARIES_VERIFY),

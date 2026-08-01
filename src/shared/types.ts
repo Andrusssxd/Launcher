@@ -260,6 +260,13 @@ export interface AppSettings {
   githubRepoName: string
 }
 
+// ─── Window ─────────────────────────────────────────────
+
+export interface WindowErrorPayload {
+  code: string
+  message: string
+}
+
 // ─── Serialisable AppError (IPC-safe) ──────────────────
 
 export interface AppErrorJson {
