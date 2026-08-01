@@ -16,7 +16,8 @@ import type {
   ModpackUpdateInfo,
   ObfuscationProgress,
   PendingModpack,
-  UpdateCheckResponse
+  UpdateCheckResponse,
+  WindowErrorPayload
 } from './types'
 
 /**
@@ -87,6 +88,7 @@ export const SKIN_READ_BASE64 = 'skin:read-base64'
 // ─── App Channels ──────────────────────────────────────
 
 export const APP_VERSION = 'app:version'
+export const WINDOW_ERROR = 'window:error'
 
 // ─── Updater Channels ──────────────────────────────────
 
@@ -183,5 +185,6 @@ export interface Channels {
     [MODPACK_PROGRESS]: ObfuscationProgress
     [UPDATER_PROGRESS]: DownloadProgress
     [UPDATER_READY]: { version: string }
+    [WINDOW_ERROR]: WindowErrorPayload
   }
 }

@@ -64,6 +64,7 @@ declare global {
       app: {
         version: () => Promise<string>
         platform: () => NodeJS.Platform
+        onWindowError: (cb: (data: import('../../../shared/types').WindowErrorPayload) => void) => () => void
       }
       libraries: {
         verifyFiles: () => Promise<import('../../../shared/types').LibraryVerifyResult>

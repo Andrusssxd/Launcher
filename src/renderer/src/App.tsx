@@ -7,11 +7,11 @@ import { ModpackCodeDialog } from './components/ModpackCodeDialog'
 import { JavaWarningDialog } from './components/JavaWarningDialog'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkinSelector } from './components/SkinSelector'
-import { ToastContainer } from './components/ToastContainer'
+import { ToastContainer, showToast } from './components/ToastContainer'
 import { UpdateNotification } from './components/UpdateNotification'
 import { useModpackStore } from './store/modpackStore'
 import { useIpcEvent } from './hooks/useIpcEvent'
-import type { AuthSession, AppSettings, ModpackMeta, LaunchState, ObfuscationProgress, PendingModpack, JavaWarningDialogResult } from '../../shared/types'
+import type { AuthSession, AppSettings, ModpackMeta, LaunchState, ObfuscationProgress, PendingModpack, JavaWarningDialogResult, WindowErrorPayload } from '../../shared/types'
 
 import './styles.css'
 
@@ -335,6 +335,15 @@ function App(): JSX.Element {
     (cb) => window.api.java.onShowWarning(cb),
     (source: JavaWarningDialogResult['source']) => {
       setJavaWarning(source)
+    },
+    []
+  )
+
+  // Subscribe to window lifecycle errors (load failure / renderer crash)
+  useIpcEvent(
+    (cb) => window.api.app.onWindowError(cb),
+    (payload: WindowErrorPayload) => {
+      showToast({ message: payload.message, type: 'error' })
     },
     []
   )
