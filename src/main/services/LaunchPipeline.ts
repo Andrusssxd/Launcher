@@ -10,7 +10,13 @@ import treeKill from 'tree-kill'
 import { promisify } from 'util'
 import AdmZip from 'adm-zip'
 
-import type { AuthSession, LaunchState, LaunchHandle, ObfuscationProgress } from '../../shared/types'
+import type {
+  AuthSession,
+  LaunchState,
+  LaunchHandle,
+  ObfuscationProgress,
+  LaunchProgressStage,
+} from '../../shared/types'
 import type { ModpackMeta } from '../../shared/types'
 import { AppError, ErrorCode } from '../../shared/errors'
 import { getAllConfig } from '../store/configStore'
@@ -19,6 +25,59 @@ import { applyGameWindowProperties } from './GameWindowHelper'
 import { setLaunchContext } from '../ipc/libraries.ipc'
 
 const treeKillAsync = promisify(treeKill)
+
+// ─── Monotonic Progress (D3) ────────────────────────────
+
+/**
+ * Floor percentage for each launch pipeline stage. Progress SHALL only move
+ * forward: every emitted value is clamped to `max(last, max(stageMin, value))`.
+ */
+export const LAUNCH_STAGE_MIN: Record<LaunchProgressStage, number> = {
+  preparing_modpack: 0,
+  manifest: 10,
+  asset_index: 25,
+  asset_objects: 25,
+  assets_verify: 45,
+  libraries: 45,
+  classpath: 70,
+  natives: 70,
+  spawn: 100,
+}
+
+export interface MonotonicProgressCounts {
+  completed?: number
+  total?: number
+}
+
+/**
+ * Wrap the LAUNCH_STATUS callback with an only-forward clamp so a launch can
+ * never report a lower percentage than the last one (kills the old 70→25
+ * natives reset). Payloads stay additive: `{ layer, progress, message }` plus
+ * optional `stage`/`completed`/`total` (D5).
+ */
+export function createMonotonicProgress(onStatus: (s: LaunchState) => void): {
+  emit(stage: LaunchProgressStage, value: number, message: string, counts?: MonotonicProgressCounts): void
+  current(): number
+} {
+  let last = 0
+  const emit = (
+    stage: LaunchProgressStage,
+    value: number,
+    message: string,
+    counts?: MonotonicProgressCounts
+  ): void => {
+    const next = Math.max(last, Math.min(100, Math.max(LAUNCH_STAGE_MIN[stage], value)))
+    last = next
+    const progress: ObfuscationProgress = { layer: 'launch', progress: next, message, stage }
+    if (counts?.completed !== undefined) progress.completed = counts.completed
+    if (counts?.total !== undefined) progress.total = counts.total
+    onStatus({ status: 'obfuscating', progress })
+  }
+  return {
+    emit,
+    current: () => last,
+  }
+}
 
 // Module-level cache populated by buildClasspath() after downloading
 // the asset index from Mojang, then consumed by buildGameArgs().
@@ -181,7 +240,12 @@ async function buildClasspath(
   modpackDir: string,
   onLog: (line: string, level: 'stdout' | 'stderr') => void,
   mcVersion?: string,
-  onProgress?: (progress: ObfuscationProgress) => void
+  onProgress?: (
+    stage: LaunchProgressStage,
+    value: number,
+    message: string,
+    counts?: { completed?: number; total?: number }
+  ) => void
 ): Promise<[string[], string]> {
   const jars: string[] = []
   const seen = new Set<string>()
@@ -401,7 +465,7 @@ async function buildClasspath(
 
   if (mcVersion) {
     console.log(`[Launch] buildClasspath: entering version manifest block, mcVersion=${mcVersion}`)
-    onProgress?.({ layer: 'launch', progress: 10, message: 'Verificando versión de Minecraft...' })
+    onProgress?.('manifest', 10, 'Verificando versión de Minecraft...')
     // Search all known library roots: home .minecraft, AppData .minecraft, CurseForge
     const appData = app.getPath('appData') // %APPDATA% on Windows
     const systemRoots = [
@@ -461,7 +525,7 @@ async function buildClasspath(
       }
     }
     onLog(`[Launch] Version manifest ${versionManifest ? 'FOUND' : 'MISSING'}, mcLibsRoot=${mcLibsRoot}`, 'stdout')
-    onProgress?.({ layer: 'launch', progress: 25, message: 'Resolviendo bibliotecas...' })
+    onProgress?.('asset_index', 25, 'Resolviendo bibliotecas...')
 
     // ─── Download asset index if available ────────────────
     if (versionManifest?.assetIndex?.url) {
@@ -550,6 +614,15 @@ async function buildClasspath(
             }
           })
           await Promise.all(tasks)
+
+          // Per-batch progress — real total from the asset index (D3): 25→45.
+          const processed = Math.min(i + BATCH_SIZE, objectKeys.length)
+          onProgress?.(
+            'asset_objects',
+            25 + Math.round((processed / objectKeys.length) * 20),
+            `Descargando assets (${processed}/${objectKeys.length})...`,
+            { completed: processed, total: objectKeys.length }
+          )
         }
         onLog(
           `[Launch] Assets: ${verifiedObjs} verified, ${downloadedObjs} downloaded, ${failedObjs} failed`,
@@ -559,7 +632,7 @@ async function buildClasspath(
         onLog(`[Launch] Asset objects sync threw: ${err instanceof Error ? err.message : err}`, 'stderr')
       }
     }
-    onProgress?.({ layer: 'launch', progress: 45, message: 'Verificando archivos de assets...' })
+    onProgress?.('assets_verify', 45, 'Verificando archivos de assets...')
 
     if (versionManifest) {
       const platformTag = process.platform === 'win32' ? 'windows'
@@ -574,9 +647,20 @@ async function buildClasspath(
       const allLibEntries = versionManifest.libraries || []
       const totalManifestLibs = allLibEntries.length
       console.log(`[Launch] Version manifest has ${totalManifestLibs} library entries`)
+      let libsProcessed = 0
 
       for (const lib of allLibEntries) {
         throwIfCanceled()
+
+        // Per-library progress — total from the version manifest (D3): 45→70.
+        libsProcessed++
+        onProgress?.(
+          'libraries',
+          45 + Math.round((libsProcessed / totalManifestLibs) * 25),
+          `Descargando bibliotecas (${libsProcessed}/${totalManifestLibs})...`,
+          { completed: libsProcessed, total: totalManifestLibs }
+        )
+
         const artifact = lib.downloads?.artifact
         if (!artifact?.path) continue
         if (artifact.path.includes('natives-') && !artifact.path.includes(`natives-${platformTag}`)) continue
@@ -638,7 +722,7 @@ async function buildClasspath(
 
       console.log(`[Launch] Libs: ${totalLibs} total (eligible), ${foundLibs} found, ${downloadedLibs} downloaded, ${failedLibs} failed (from ${totalManifestLibs} manifest entries)`)
       onLog(`[Launch] Libs: ${totalLibs} total, ${foundLibs} found, ${downloadedLibs} downloaded, ${failedLibs} failed`, 'stdout')
-      onProgress?.({ layer: 'launch', progress: 70, message: 'Ensamblando classpath...' })
+      onProgress?.('classpath', 70, 'Ensamblando classpath...')
 
       // If no .kilt/ (Kilt-processed), add the vanilla client JAR directly
       const kiltDir = join(modpackDir, '.kilt')
@@ -926,8 +1010,14 @@ async function buildClasspath(
  *
  * Scans for JARs matching `*-natives-*.jar` patterns and extracts
  * their native files to a temp directory.
+ *
+ * @param onProgress Optional per-JAR callback `(done, total)` — used to drive
+ *   the monotonic `natives` stage (70→85) in launchModpack.
  */
-async function extractNatives(modpackDir: string): Promise<string> {
+async function extractNatives(
+  modpackDir: string,
+  onProgress?: (done: number, total: number) => void
+): Promise<string> {
   const nativesDir = join(tmpdir(), `natives-${Date.now()}`)
   await mkdir(nativesDir, { recursive: true })
   tempDirs.push(nativesDir)
@@ -941,15 +1031,21 @@ async function extractNatives(modpackDir: string): Promise<string> {
     ...collectNativeJars(managedLibsDir),
   ]
 
-  // Dedup by filename (same JAR may appear in both dirs or multiple versions)
+  // Dedup by filename first (same JAR may appear in both dirs or multiple
+  // versions) so the progress denominator is the actual work performed.
   const seen = new Set<string>()
-  const nativeExts = new Set(['.dll', '.so', '.dylib', '.jnilib'])
-
-  for (const jarPath of nativeJars) {
+  const uniqueJars = nativeJars.filter((jarPath) => {
     const name = basename(jarPath).toLowerCase()
-    if (seen.has(name)) continue
+    if (seen.has(name)) return false
     seen.add(name)
+    return true
+  })
 
+  const nativeExts = new Set(['.dll', '.so', '.dylib', '.jnilib'])
+  const total = uniqueJars.length
+  let done = 0
+
+  for (const jarPath of uniqueJars) {
     try {
       const zip = new AdmZip(jarPath)
       const zipEntries = zip.getEntries()
@@ -972,6 +1068,8 @@ async function extractNatives(modpackDir: string): Promise<string> {
     } catch {
       // Best-effort: skip problematic JARs
     }
+    done++
+    onProgress?.(done, total)
   }
 
   return nativesDir
@@ -1093,6 +1191,9 @@ export async function launchModpack(
 
   onStatus({ status: 'preparing_modpack' })
 
+  // Monotonic wrapper: every progress emit only moves forward (D3).
+  const progress = createMonotonicProgress(onStatus)
+
   // 0a. Cap memory to available RAM (leave 1GB for system)
   const availableMB = totalmem() / 1024 / 1024
   const maxSafeMem = Math.max(1024, Math.floor(availableMB - 1024))
@@ -1120,7 +1221,7 @@ export async function launchModpack(
     modpackDir,
     onLog,
     manifest.mcVersion,
-    (progress) => onStatus({ status: 'obfuscating', progress })
+    (stage, value, message, counts) => progress.emit(stage, value, message, counts)
   )
   if (classpathJars.length === 0) {
     throw new AppError(
@@ -1145,12 +1246,15 @@ export async function launchModpack(
     manifest.mainClass = fabricMain
   }
 
-  // 2. Extract natives
-  onStatus({
-    status: 'obfuscating',
-    progress: { layer: 'launch', progress: 25, message: 'Extracting native libraries...' }
+  // 2. Extract natives — monotonic 70→85 (D3: the old 70→25 reset is gone).
+  progress.emit('natives', 70, 'Extracting native libraries...')
+  const nativesDir = await extractNatives(modpackDir, (done, total) => {
+    const value = total > 0 ? 70 + Math.round((done / total) * 15) : 85
+    progress.emit('natives', value, `Extracting native libraries (${done}/${total})...`, {
+      completed: done,
+      total,
+    })
   })
-  const nativesDir = await extractNatives(modpackDir)
 
   // 3. Build JVM args
   const jvmArgs = buildJvmArgs(
@@ -1246,6 +1350,7 @@ export async function launchModpack(
   if (isCanceled) {
     throw new AppError(ErrorCode.LAUNCH_CANCELED, 'Launch cancelled', false)
   }
+  progress.emit('spawn', 100, 'Iniciando Minecraft...')
   onStatus({ status: 'launching' })
 
   console.log(`[Launch] javaPath=${config.javaPath}, gameDir=${config.gameDir}, memory=${config.memory}M`)

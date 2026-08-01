@@ -9,6 +9,7 @@ import type {
   JavaWarningDialogResult,
   LaunchConfig,
   LaunchHandle,
+  LaunchLogLine,
   LaunchState,
   LibraryVerifyResult,
   ModpackEntry,
@@ -178,7 +179,7 @@ export interface Channels {
   }
   event: {
     [LAUNCH_STATUS]: LaunchState
-    [LAUNCH_LOG]: { line: string; level: 'stdout' | 'stderr' }
+    [LAUNCH_LOG]: LaunchLogLine
     [LAUNCH_ERROR]: AppErrorJson
     [JAVA_DOWNLOAD_PROGRESS]: DownloadProgress
     [JAVA_SHOW_WARNING]: JavaWarningDialogResult['source']

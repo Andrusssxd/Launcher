@@ -93,7 +93,27 @@ export interface ObfuscationProgress {
   layer: 'download' | 'decrypt' | 'hash' | 'extract' | 'ramdisk' | 'launch' | 'cleanup'
   progress: number
   message: string
+  /** Additive (D5) — populated by the monotonic launch pipeline emitter. */
+  total?: number
+  completed?: number
+  stage?: LaunchProgressStage
 }
+
+/**
+ * Monotonic launch pipeline stages (D3).
+ * Each stage carries a floor percentage in `LAUNCH_STAGE_MIN` so progress
+ * can only move forward across the whole launch.
+ */
+export type LaunchProgressStage =
+  | 'preparing_modpack'
+  | 'manifest'
+  | 'asset_index'
+  | 'asset_objects'
+  | 'assets_verify'
+  | 'libraries'
+  | 'classpath'
+  | 'natives'
+  | 'spawn'
 
 // ─── Launch ────────────────────────────────────────────
 
@@ -115,11 +135,18 @@ export interface LaunchHandle {
 export type LaunchState =
   | { status: 'idle' }
   | { status: 'preparing_modpack' }
+  | { status: 'checking_java' }
   | { status: 'obfuscating'; progress: ObfuscationProgress }
   | { status: 'launching' }
   | { status: 'playing'; pid: number }
   | { status: 'cleanup' }
   | { status: 'error'; error: AppErrorJson }
+
+/** One line of Minecraft launcher/game output streamed over LAUNCH_LOG (D5). */
+export interface LaunchLogLine {
+  line: string
+  level: 'stdout' | 'stderr'
+}
 
 // ─── Version (kept as legacy types for LaunchPipeline compatibility) ──
 
