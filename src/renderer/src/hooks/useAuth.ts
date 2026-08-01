@@ -23,16 +23,11 @@ declare global {
         checkUpdates: () => Promise<import('../../../shared/types').ModpackUpdateInfo[]>
         updateByCode: (id: string) => Promise<void>
         onProgress: (cb: (progress: import('../../../shared/types').ObfuscationProgress) => void) => () => void
+        onLog: (cb: (line: import('../../../shared/types').LaunchLogLine) => void) => () => void
         cancel: () => Promise<void>
         onStatus: (cb: (state: import('../../../shared/types').LaunchState) => void) => () => void
-      }
-      launch: {
-        play: (config: import('../../../shared/types').LaunchConfig) => Promise<import('../../../shared/types').LaunchHandle>
-        cancel: () => Promise<void>
-        onStatus: (cb: (state: import('../../../shared/types').LaunchState) => void) => () => void
-        onProgress: (cb: (data: { stage: string; progress: import('../../../shared/types').DownloadProgress }) => void) => () => void
-        onLog: (cb: (data: { line: string; level: 'stdout' | 'stderr' }) => void) => () => void
-        onError: (cb: (data: { code: string; userMessage: string; recoverable: boolean }) => void) => void
+        getPending: () => Promise<import('../../../shared/types').PendingModpack[]>
+        setPending: (list: import('../../../shared/types').PendingModpack[]) => Promise<void>
       }
       versions: {
         list: (payload?: { type?: 'release' | 'snapshot' }) => Promise<string[]>

@@ -15,6 +15,7 @@ import {
   LAUNCH_PLAY,
   LAUNCH_CANCEL,
   LAUNCH_STATUS,
+  LAUNCH_LOG,
   WINDOW_ERROR,
   JAVA_SHOW_WARNING,
   JAVA_WARNING_RESPONSE,
@@ -28,6 +29,7 @@ import type {
   ModpackUpdateInfo,
   LaunchConfig,
   LaunchState,
+  LaunchLogLine,
   ObfuscationProgress,
   AppSettings,
   PremiumSession,
@@ -78,6 +80,14 @@ const api = {
       ) => callback(state)
       ipcRenderer.on(LAUNCH_STATUS, handler)
       return () => ipcRenderer.removeListener(LAUNCH_STATUS, handler)
+    },
+    onLog: (callback: (line: LaunchLogLine) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        line: LaunchLogLine
+      ) => callback(line)
+      ipcRenderer.on(LAUNCH_LOG, handler)
+      return () => ipcRenderer.removeListener(LAUNCH_LOG, handler)
     }
   },
   auth: {

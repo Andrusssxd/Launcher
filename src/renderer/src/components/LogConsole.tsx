@@ -1,5 +1,5 @@
 import { useEffect, useRef, useCallback } from 'react'
-import { useLaunch } from '../hooks/useLaunch'
+import { useLaunchStore } from '../store/launchStore'
 
 /**
  * Virtual-scrolled log console displaying Minecraft stdout/stderr.
@@ -9,9 +9,12 @@ import { useLaunch } from '../hooks/useLaunch'
  * - Color-coded: stdout (white), stderr (yellow/red)
  * - Buffer limited to 500 lines (managed by launchStore)
  * - Collapsible via parent state
+ *
+ * Reads directly from `useLaunchStore` — the old `useLaunch` hook pulled a
+ * dead `window.api.launch` namespace that does NOT exist in preload (D7).
  */
 export function LogConsole(): JSX.Element {
-  const { logLines } = useLaunch()
+  const logLines = useLaunchStore((s) => s.logLines)
   const containerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
 

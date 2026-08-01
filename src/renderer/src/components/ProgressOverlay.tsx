@@ -1,4 +1,4 @@
-import { useLaunch } from '../hooks/useLaunch'
+import { useLaunchStore } from '../store/launchStore'
 
 /**
  * Modal progress overlay shown during download phases.
@@ -6,9 +6,12 @@ import { useLaunch } from '../hooks/useLaunch'
  * Displays the current stage name, a progress bar, current file name,
  * and download speed. Only renders when progress events are active.
  * Progress UI updates are throttled naturally by React's batching.
+ *
+ * Reads `progress` directly from `useLaunchStore` — the old `useLaunch`
+ * hook subscribed to a dead `window.api.launch` namespace (D7).
  */
 export function ProgressOverlay(): JSX.Element | null {
-  const { progress } = useLaunch()
+  const progress = useLaunchStore((s) => s.progress)
 
   if (!progress) return null
 
