@@ -26,6 +26,8 @@ export interface OfflineSession {
   accessToken: string
   expiresAt: number
   skin: SkinData | null
+  /** Offline accounts have no real skin; present only for UI type symmetry with PremiumSession. */
+  skinHeadUrl?: string
 }
 
 export type AuthSession = PremiumSession | OfflineSession
@@ -134,8 +136,14 @@ export interface LaunchHandle {
 
 export type LaunchState =
   | { status: 'idle' }
+  | { status: 'preparing' }
   | { status: 'preparing_modpack' }
   | { status: 'checking_java' }
+  | { status: 'building_classpath' }
+  | { status: 'downloading_version' }
+  | { status: 'downloading_assets' }
+  | { status: 'installing_libraries' }
+  | { status: 'downloading_java' }
   | { status: 'obfuscating'; progress: ObfuscationProgress }
   | { status: 'launching' }
   | { status: 'playing'; pid: number }

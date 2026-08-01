@@ -7,11 +7,13 @@ import { ModpackCodeDialog } from './components/ModpackCodeDialog'
 import { JavaWarningDialog } from './components/JavaWarningDialog'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkinSelector } from './components/SkinSelector'
+import { GameConsole } from './components/GameConsole'
 import { ToastContainer, showToast } from './components/ToastContainer'
 import { UpdateNotification } from './components/UpdateNotification'
 import { useModpackStore } from './store/modpackStore'
+import { useLaunchStore } from './store/launchStore'
 import { useIpcEvent } from './hooks/useIpcEvent'
-import type { AuthSession, AppSettings, ModpackMeta, LaunchState, ObfuscationProgress, PendingModpack, JavaWarningDialogResult, WindowErrorPayload } from '../../shared/types'
+import type { AuthSession, AppSettings, ModpackMeta, LaunchState, LaunchLogLine, ObfuscationProgress, PendingModpack, JavaWarningDialogResult, WindowErrorPayload } from '../../shared/types'
 
 import './styles.css'
 
@@ -241,6 +243,7 @@ function App(): JSX.Element {
   const [pendingModpacks, setPendingModpacks] = useState<PendingModpack[]>([])
   const [selectedModpackId, setSelectedModpackId] = useState<string | null>(null)
   const [javaWarning, setJavaWarning] = useState<JavaWarningDialogResult['source'] | null>(null)
+  const [gameConsoleVisible, setGameConsoleVisible] = useState(false)
   const activeLaunchRef = useRef<string | null>(null)
   const installingRef = useRef<string | null>(null)
   // Monotonic launch sequence token — incremented on every launch attempt so
@@ -250,6 +253,7 @@ function App(): JSX.Element {
 
   const { modpacks, launchStatus, refresh, setLaunchStatus, removeLaunchStatus } =
     useModpackStore()
+  const launchLogLines = useLaunchStore((s) => s.logLines)
 
   // Check for existing session + load settings + load modpacks on mount
   useEffect(() => {
@@ -312,13 +316,18 @@ function App(): JSX.Element {
       if (state.status === 'idle') {
         setLaunchStatus(id, { state: 'idle' })
         activeLaunchRef.current = null
+        setGameConsoleVisible(false)
       } else if (state.status === 'playing') {
         setLaunchStatus(id, { state: 'playing' })
+        setGameConsoleVisible(true)
       } else if (state.status === 'error') {
         setLaunchStatus(id, { state: 'error' })
         activeLaunchRef.current = null
+        setGameConsoleVisible(false)
       } else if (state.status === 'preparing_modpack') {
         setLaunchStatus(id, { state: 'preparing_modpack' })
+      } else if (state.status === 'checking_java') {
+        setLaunchStatus(id, { state: 'checking_java' })
       } else if (state.status === 'obfuscating') {
         setLaunchStatus(id, { state: 'obfuscating', progress: state.progress })
       } else if (state.status === 'launching') {
@@ -328,6 +337,16 @@ function App(): JSX.Element {
       }
     },
     [setLaunchStatus]
+  )
+
+  // Subscribe to Minecraft stdout/stderr log lines (D7) — feeds launchStore's
+  // 500-line buffer consumed by LogConsole/GameConsole.
+  useIpcEvent(
+    (cb) => window.api.modpack.onLog(cb),
+    (line: LaunchLogLine) => {
+      useLaunchStore.getState().addLogLine({ ...line, timestamp: Date.now() })
+    },
+    []
   )
 
   // Subscribe to Java warning requests from the main process
@@ -405,6 +424,7 @@ function App(): JSX.Element {
     launchSeqByIdRef.current[id] = seq
     activeLaunchRef.current = id
     setLaunchStatus(id, { state: 'preparing' })
+    setGameConsoleVisible(false)
     try {
       const s = await window.api.settings.get()
       await window.api.modpack.launch({
@@ -420,6 +440,7 @@ function App(): JSX.Element {
       const message = err instanceof Error ? err.message : 'Launch failed'
       const canceled = message.includes('LAUNCH_CANCELED') || message.toLowerCase().includes('cancel')
       setLaunchStatus(id, canceled ? { state: 'idle' } : { state: 'error', progress: undefined })
+      setGameConsoleVisible(false)
       console.error('Launch error:', message)
       activeLaunchRef.current = null
     }
@@ -554,6 +575,7 @@ function App(): JSX.Element {
 
   const handleStopGame = useCallback(() => {
     window.api.modpack.cancel()
+    setGameConsoleVisible(false)
     // activeLaunchRef se limpia cuando llega el evento LAUNCH_STATUS con status='idle'
   }, [])
 
@@ -669,6 +691,16 @@ function App(): JSX.Element {
       {/* ─── Java Warning Dialog ────────────────────────────── */}
       {javaWarning && (
         <JavaWarningDialog source={javaWarning} onClose={handleJavaWarningResponse} />
+      )}
+
+      {/* ─── Game Console overlay (visible while playing, D7) ── */}
+      {gameConsoleVisible && (
+        <GameConsole
+          logs={launchLogLines.map((l) => l.line)}
+          onStop={handleStopGame}
+          onClose={() => setGameConsoleVisible(false)}
+          visible={gameConsoleVisible}
+        />
       )}
 
       {/* ─── Toast Container ────────────────────────────────── */}

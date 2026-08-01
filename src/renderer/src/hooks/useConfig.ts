@@ -21,7 +21,7 @@ export function useConfig() {
   const loadSettings = useCallback(async () => {
     setLoading(true)
     try {
-      const all = await window.api.config.getAll()
+      const all = await window.api.settings.get()
       setSettings(all)
     } catch {
       // If config load fails, keep null — UI shows loading state
@@ -35,7 +35,7 @@ export function useConfig() {
     async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
       setSaving((prev) => ({ ...prev, [key]: true }))
       try {
-        await window.api.config.set({ key, value })
+        await window.api.settings.set({ [key]: value })
         setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
       } catch {
         // Revert on error — user can retry

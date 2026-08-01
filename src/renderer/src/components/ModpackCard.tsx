@@ -94,7 +94,13 @@ export function ModpackCard({
   const isInstalled = isReady || status === 'error'
   const isBusy =
     status === 'downloading' || status === 'decrypting' || status === 'extracting'
-  const isLaunching = launchState === 'preparing' || launchState === 'launching'
+  const isLaunching =
+    launchState === 'preparing' ||
+    launchState === 'preparing_modpack' ||
+    launchState === 'obfuscating' ||
+    launchState === 'checking_java' ||
+    launchState === 'launching' ||
+    launchState === 'playing'
   const needsUpdate =
     isReady && entry.installedVersion !== null && entry.installedVersion !== meta.version
 
