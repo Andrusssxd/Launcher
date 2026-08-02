@@ -5,7 +5,7 @@ export type AuthProvider = 'microsoft' | 'offline'
 export interface SkinData {
   url: string
   model: 'default' | 'slim'
-  source: 'mojang' | 'elyby' | 'local'
+  source: 'mojang' | 'local'
 }
 
 export interface PremiumSession {
