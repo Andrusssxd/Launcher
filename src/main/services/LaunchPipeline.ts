@@ -1,5 +1,5 @@
 import { spawn, ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, copyFileSync, createWriteStream, readdirSync, rmSync, statSync } from 'fs'
+import { existsSync, mkdirSync, copyFileSync, createWriteStream, readdirSync, rmSync, statSync, readFileSync } from 'fs'
 import { mkdir, rename, rm, readdir, readFile, writeFile } from 'fs/promises'
 import { resolve, join, extname, delimiter, basename } from 'path'
 import { tmpdir, homedir, totalmem } from 'os'
@@ -23,6 +23,7 @@ import { getAllConfig } from '../store/configStore'
 import { setModpackActivity, clearModpackActivity } from './DiscordService'
 import { applyGameWindowProperties } from './GameWindowHelper'
 import { setLaunchContext } from '../ipc/libraries.ipc'
+import { mavenCoordsToPath } from './LibraryVerifier'
 
 const treeKillAsync = promisify(treeKill)
 
@@ -245,7 +246,8 @@ async function buildClasspath(
     value: number,
     message: string,
     counts?: { completed?: number; total?: number }
-  ) => void
+  ) => void,
+  formatVersion?: number
 ): Promise<[string[], string]> {
   const jars: string[] = []
   const seen = new Set<string>()
@@ -463,6 +465,61 @@ async function buildClasspath(
     await pipeline(Readable.fromWeb(res.body as any), ws, { signal })
   }
 
+  // Fabric Loader runtime deps (ASM, sponge-mixin, ...) are not part of the
+  // Mojang version manifest. When they are missing from every library root,
+  // resolve them from the Fabric Meta profile and download into the managed
+  // libs dir — Loader boot hard-verifies ASM on the classpath, so a missing
+  // component is a hard crash, not a warning.
+  let fabricProfileCache: Array<{ name: string; url?: string }> | null = null
+  let fabricProfileLoaderVersion = ''
+
+  async function resolveFabricProfile(): Promise<Array<{ name: string; url?: string }> | null> {
+    if (!mcVersion) return null
+    const loaderJar = jars.find(
+      (j) => basename(j).startsWith('fabric-loader-') && j.toLowerCase().endsWith('.jar')
+    )
+    if (!loaderJar) return null
+    const loaderVersion = basename(loaderJar).replace(/^fabric-loader-/, '').replace(/\.jar$/i, '')
+    if (fabricProfileCache && fabricProfileLoaderVersion === loaderVersion) {
+      return fabricProfileCache
+    }
+    try {
+      const res = await fetch(
+        `https://meta.fabricmc.net/v2/versions/loader/${mcVersion}/${loaderVersion}/profile/json`
+      )
+      if (!res.ok) return null
+      const profile = (await res.json()) as { libraries?: Array<{ name: string; url?: string }> }
+      fabricProfileCache = profile.libraries || []
+      fabricProfileLoaderVersion = loaderVersion
+      return fabricProfileCache
+    } catch {
+      return null
+    }
+  }
+
+  /** Ensure a Fabric profile lib whose maven path starts with `coordBase` exists in the managed libs dir. */
+  async function ensureFabricLib(coordBase: string): Promise<string | null> {
+    const profile = await resolveFabricProfile()
+    if (!profile) return null
+    const entry = profile.find((lib) => {
+      const resolved = mavenCoordsToPath(lib.name, lib.url)
+      return !!resolved && resolved.path.toLowerCase().startsWith(`${coordBase.toLowerCase()}/`)
+    })
+    if (!entry) return null
+    const resolved = mavenCoordsToPath(entry.name, entry.url)
+    if (!resolved) return null
+    const dest = join(managedLibsDir, resolved.path)
+    if (!existsSync(dest)) {
+      try {
+        await ensureLibraryDir(resolved.path.replace(/\/[^/]+\.jar$/, ''))
+        await downloadFile(resolved.url, dest)
+      } catch {
+        return null
+      }
+    }
+    return dest
+  }
+
   if (mcVersion) {
     console.log(`[Launch] buildClasspath: entering version manifest block, mcVersion=${mcVersion}`)
     onProgress?.('manifest', 10, 'Verificando versión de Minecraft...')
@@ -475,7 +532,15 @@ async function buildClasspath(
     ].filter((p) => existsSync(join(p, 'libraries')))
 
     // Always add the launcher-managed libraries dir as fallback
-    const libraryRoots = [...systemRoots, managedLibsDir]
+    const libraryRoots = [
+      ...systemRoots,
+      managedLibsDir,
+      // v2 version-scoped cache root: its `libraries/` and `versions/` subdirs
+      // are populated at install time (AssetLibraryInstaller +
+      // MinecraftVersionResolver). Harmless for legacy packs (empty until a v2
+      // install of the same MC version exists).
+      join(app.getPath('userData'), 'minecraft')
+    ]
 
     // Find version manifest from system, or download it
     let versionManifest: any = null
@@ -531,10 +596,15 @@ async function buildClasspath(
     if (versionManifest?.assetIndex?.url) {
       const ai = versionManifest.assetIndex
 
-      // Resolve assetsDir — misma lógica que buildGameArgs()
+      // Resolve assetsDir — misma lógica que buildGameArgs(). For v2 packs the
+      // launcher-managed userData/minecraft/assets cache is authoritative (the
+      // pack carries no assets/ folder).
+      const isV2 = (formatVersion ?? 0) >= 2
       const minecraftData = app.getPath('appData')
       const modpackAssets = resolve(join(modpackDir, 'assets'))
-      const assetsDir = existsSync(modpackAssets) ? modpackAssets : join(minecraftData, '.minecraft', 'assets')
+      const assetsDir = isV2
+        ? join(app.getPath('userData'), 'minecraft', 'assets')
+        : existsSync(modpackAssets) ? modpackAssets : join(minecraftData, '.minecraft', 'assets')
       const indexesDir = join(assetsDir, 'indexes')
       const aiPath = join(indexesDir, `${ai.id}.json`)
 
@@ -892,8 +962,16 @@ async function buildClasspath(
           if (jarNotAlreadyAdded(mixinJar)) {
             jars.push(mixinJar)
             seen.add(mixinJar)
+          }
+        } else {
+          // Self-heal: no sponge-mixin anywhere — fetch it from the Fabric profile
+          const ensured = await ensureFabricLib(mixinBase)
+          if (ensured && jarNotAlreadyAdded(ensured)) {
+            jars.push(ensured)
+            seen.add(ensured)
+            console.log(`[Launch] Downloaded missing sponge-mixin to ${ensured}`)
+          }
         }
-      }
     }
 
       // 5. Ensure LWJGL is on the classpath (core Minecraft dependency)
@@ -984,6 +1062,15 @@ async function buildClasspath(
               jars.push(asmJar)
               seen.add(asmJar)
             }
+          } else {
+            // Self-heal: no ASM anywhere — fetch the exact version Fabric pins
+            // from the Fabric Meta profile (Loader boot verifies ASM presence).
+            const ensured = await ensureFabricLib(component)
+            if (ensured && jarNotAlreadyAdded(ensured)) {
+              jars.push(ensured)
+              seen.add(ensured)
+              console.log(`[Launch] Downloaded missing ${component} to ${ensured}`)
+            }
           }
         }
       }
@@ -1016,7 +1103,8 @@ async function buildClasspath(
  */
 async function extractNatives(
   modpackDir: string,
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (done: number, total: number) => void,
+  formatVersion?: number
 ): Promise<string> {
   const nativesDir = join(tmpdir(), `natives-${Date.now()}`)
   await mkdir(nativesDir, { recursive: true })
@@ -1025,11 +1113,25 @@ async function extractNatives(
   const managedLibsDir = join(app.getPath('userData'), 'libraries')
   const libsDir = join(modpackDir, 'libraries')
 
-  // Collect native JARs from both modpack libraries and managed libraries
+  // Collect native JARs from both modpack libraries and managed libraries.
+  // v2 packs: natives live in the version-scoped userData/minecraft/libraries
+  // cache (nested Maven paths) — collect recursively so LWJGL/audio natives
+  // are extracted (Windows 11 missing-natives fix). Gated on formatVersion >= 2.
+  const platformTag = process.platform === 'win32'
+    ? 'windows'
+    : process.platform === 'darwin' ? 'macos' : 'linux'
   const nativeJars: string[] = [
     ...collectNativeJars(libsDir),
     ...collectNativeJars(managedLibsDir),
   ]
+  if ((formatVersion ?? 0) >= 2) {
+    nativeJars.push(
+      ...(await collectNativeJarsRecursive(
+        join(app.getPath('userData'), 'minecraft', 'libraries'),
+        platformTag
+      ))
+    )
+  }
 
   // Dedup by filename first (same JAR may appear in both dirs or multiple
   // versions) so the progress denominator is the actual work performed.
@@ -1116,19 +1218,45 @@ function buildGameArgs(
 ): string[] {
   const uuidNoDashes = session.uuid.replace(/-/g, '')
 
+  // v2 packs resolve assets into the launcher-managed userData/minecraft/assets
+  // cache at install time — no pack assets/ folder, no %APPDATA% fallback.
+  const isV2 = (manifest.formatVersion ?? 0) >= 2
+
   // Assets — fall back to the standard .minecraft assets directory.
   // On Windows, the official launcher stores assets under %APPDATA%\.minecraft,
   // which is NOT the same as os.homedir() + '.minecraft'.
   const minecraftData = app.getPath('appData')  // %APPDATA% on Windows
   const modpackAssets = resolve(join(modpackDir, manifest.assetsDir || 'assets'))
-  const assetsDir = existsSync(modpackAssets)
-    ? modpackAssets
-    : join(minecraftData, '.minecraft', 'assets')
+  const assetsDir = isV2
+    ? join(app.getPath('userData'), 'minecraft', 'assets')
+    : existsSync(modpackAssets)
+      ? modpackAssets
+      : join(minecraftData, '.minecraft', 'assets')
 
   // Asset index — use the real ID from Mojang manifest if downloaded,
   // otherwise fall back to mcVersion (with major-version fallback).
+  // v2: the ID always comes from the cached version JSON (no major-version guess).
   let assetIndex = cachedAssetIndexId || manifest.mcVersion
-  if (assetIndex && !existsSync(join(assetsDir, 'indexes', `${assetIndex}.json`))) {
+  if (isV2) {
+    const versionFile = join(
+      app.getPath('userData'),
+      'minecraft',
+      'versions',
+      manifest.mcVersion,
+      `${manifest.mcVersion}.json`
+    )
+    try {
+      if (existsSync(versionFile)) {
+        const versionJson = JSON.parse(readFileSync(versionFile, 'utf-8')) as {
+          assetIndex?: { id?: string }
+        }
+        if (versionJson?.assetIndex?.id) assetIndex = versionJson.assetIndex.id
+      }
+    } catch {
+      // corrupt/missing cache — fall back to cachedAssetIndexId / mcVersion
+    }
+  }
+  if (assetIndex && !existsSync(join(assetsDir, 'indexes', `${assetIndex}.json`)) && !isV2) {
     // Try extracting the base major version (e.g. "1.21.1" → "1.21")
     const parts = assetIndex.split('.')
     const majorVer = parts.length >= 3 ? `${parts[0]}.${parts[1]}` : null
@@ -1221,7 +1349,8 @@ export async function launchModpack(
     modpackDir,
     onLog,
     manifest.mcVersion,
-    (stage, value, message, counts) => progress.emit(stage, value, message, counts)
+    (stage, value, message, counts) => progress.emit(stage, value, message, counts),
+    manifest.formatVersion
   )
   if (classpathJars.length === 0) {
     throw new AppError(
@@ -1254,7 +1383,7 @@ export async function launchModpack(
       completed: done,
       total,
     })
-  })
+  }, manifest.formatVersion)
 
   // 3. Build JVM args
   const jvmArgs = buildJvmArgs(
@@ -1621,6 +1750,33 @@ export function collectNativeJars(dir: string): string[] {
       if (!entry.isFile() || !extname(entry.name).toLowerCase().startsWith('.jar')) continue
       if (!entry.name.includes(`natives-${platformTag}`)) continue
       results.push(join(dir, entry.name))
+    }
+  } catch {
+    // best-effort
+  }
+  return results
+}
+
+/**
+ * Recursive native JAR collector for the v2 version-scoped cache, where
+ * libraries live in nested Maven paths (userData/minecraft/libraries/...).
+ * Gated on formatVersion >= 2 in extractNatives so legacy behavior is untouched.
+ */
+async function collectNativeJarsRecursive(dir: string, platformTag: string): Promise<string[]> {
+  const results: string[] = []
+  try {
+    const entries = await readdir(dir, { withFileTypes: true })
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (
+        entry.isFile() &&
+        extname(entry.name).toLowerCase().startsWith('.jar') &&
+        entry.name.includes(`natives-${platformTag}`)
+      ) {
+        results.push(full)
+      } else if (entry.isDirectory()) {
+        results.push(...(await collectNativeJarsRecursive(full, platformTag)))
+      }
     }
   } catch {
     // best-effort

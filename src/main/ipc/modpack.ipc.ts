@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow } from 'electron'
+import { ipcMain, BrowserWindow, app } from 'electron'
 import { writeFile, mkdir, rm, readFile } from 'node:fs/promises'
 import { createWriteStream, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -22,6 +22,9 @@ import {
   MODPACK_SET_PENDING
 } from '../../shared/ipcChannels'
 import { listModpacks, installModpack, deleteModpack, unlinkModpack } from '../services/ModpackManager'
+import { resolveLibraries, resolveAssets } from '../services/AssetLibraryInstaller'
+import { getJavaVersionComponent } from '../services/MinecraftVersionResolver'
+import { mavenCoordsToPath } from '../services/LibraryVerifier'
 import { getAllConfig, getPendingModpacks, setPendingModpacks } from '../store/configStore'
 import type { ModpackEntry, ModpackMeta, ModpackUpdateInfo, ObfuscationProgress, PendingModpack } from '../../shared/types'
 
@@ -129,6 +132,110 @@ async function extractEntryWithRetry(
 }
 
 /**
+ * Resolve a v2 pack's runtime dependencies AFTER extraction and BEFORE the mods
+ * encryption step (order: extract → libraries → assets → encrypt).
+ *
+ * v2 packs carry ONLY creative content — no libraries/ and no hand-assembled
+ * assets. The launcher downloads the Minecraft version's libraries and assets
+ * into the version-scoped userData/minecraft cache, derives the required Java
+ * version when the manifest does not pin one, and fetches the Fabric loader
+ * jar when the manifest names a loader version.
+ *
+ * EVERY step is fatal: a failure throws so the caller's catch() deletes the
+ * partial modpack dir (rollback). Legacy manifests (formatVersion < 2) never
+ * reach this code path.
+ */
+async function resolveV2Dependencies(
+  manifest: ModpackMeta,
+  destDir: string,
+  emitProgress: (progress: ObfuscationProgress) => void
+): Promise<void> {
+  const onProgress = (pct: number, message: string): void => {
+    emitProgress({
+      layer: 'extract',
+      progress: Math.min(88, 63 + Math.floor(pct * 0.25)),
+      message,
+      modpackId: manifest.id
+    })
+  }
+
+  emitProgress({
+    layer: 'extract',
+    progress: 63,
+    message: 'Resolviendo versión de Minecraft...',
+    modpackId: manifest.id
+  })
+  await resolveLibraries(manifest.mcVersion, onProgress)
+
+  emitProgress({
+    layer: 'extract',
+    progress: 68,
+    message: 'Descargando assets de Minecraft...',
+    modpackId: manifest.id
+  })
+  await resolveAssets(manifest.mcVersion, onProgress)
+
+  // Derive the required Java major version ONLY when the manifest does not
+  // pin one. Skipping the resolution for pinned manifests avoids a fatal
+  // network/parse path that would roll back an otherwise valid install.
+  if (!manifest.javaVersion || manifest.javaVersion <= 0) {
+    const derivedJava = await getJavaVersionComponent(manifest.mcVersion)
+    manifest.javaVersion = derivedJava
+  }
+
+  if (manifest.loader === 'fabric' && manifest.loaderVersion) {
+    const loaderJar = join(destDir, `fabric-loader-${manifest.loaderVersion}.jar`)
+    if (!existsSync(loaderJar)) {
+      emitProgress({
+        layer: 'extract',
+        progress: 90,
+        message: `Descargando Fabric Loader ${manifest.loaderVersion}...`,
+        modpackId: manifest.id
+      })
+      await downloadFile(
+        `https://maven.fabricmc.net/net/fabricmc/fabric-loader/${manifest.loaderVersion}/fabric-loader-${manifest.loaderVersion}.jar`,
+        loaderJar
+      )
+    }
+
+    // Fabric Loader's runtime dependencies (ASM, sponge-mixin, ...) are NOT
+    // part of the Mojang version manifest — they come from the Fabric Meta
+    // profile. Without them the loader dies at boot ("ASM not detected on the
+    // classpath"). Cache them in the shared managed libraries dir so
+    // buildClasspath() finds them at launch. FATAL, consistent with the
+    // install contract: a Fabric pack without its loader deps cannot start.
+    emitProgress({
+      layer: 'extract',
+      progress: 92,
+      message: 'Resolviendo dependencias de Fabric Loader...',
+      modpackId: manifest.id
+    })
+    const profileRes = await fetch(
+      `https://meta.fabricmc.net/v2/versions/loader/${manifest.mcVersion}/${manifest.loaderVersion}/profile/json`
+    )
+    if (!profileRes.ok) {
+      throw new Error(
+        `No se pudo obtener el perfil de Fabric Loader ${manifest.loaderVersion} (HTTP ${profileRes.status})`
+      )
+    }
+    const profile = (await profileRes.json()) as {
+      libraries?: Array<{ name: string; url?: string }>
+    }
+    const managedLibsDir = join(app.getPath('userData'), 'libraries')
+    for (const lib of profile.libraries ?? []) {
+      // The loader jar already lives in the pack root — avoid a second copy.
+      if (lib.name.startsWith('net.fabricmc:fabric-loader:')) continue
+      const resolved = mavenCoordsToPath(lib.name, lib.url)
+      if (!resolved) continue
+      const dest = join(managedLibsDir, resolved.path)
+      if (existsSync(dest)) continue
+      await mkdir(dirname(dest), { recursive: true })
+      await downloadFile(resolved.url, dest)
+    }
+  }
+}
+
+/**
  * Register modpack IPC handlers.
  *
  * Channels:
@@ -229,6 +336,12 @@ export function registerModpackIpc(): void {
               modpackId: manifest.id
             })
           }
+        }
+
+        // v2 packs: resolve libraries + assets into the version-scoped cache
+        // (fatal on failure — the catch below rolls back the partial install).
+        if ((manifest.formatVersion ?? 0) >= 2) {
+          await resolveV2Dependencies(manifest, destDir, emitProgress)
         }
 
         emitProgress({
@@ -529,6 +642,12 @@ export function registerModpackIpc(): void {
             modpackId: manifest.id
           })
         }
+      }
+
+      // v2 packs: re-resolve libraries + assets after the re-extract (the MC
+      // version may have changed). Fatal on failure — rollback in the catch.
+      if ((manifest.formatVersion ?? 0) >= 2) {
+        await resolveV2Dependencies(manifest, destDir, emitProgress)
       }
 
       emitProgress({

@@ -54,10 +54,22 @@ export interface ModpackMeta {
   minMemory: number
   assetsDir: string
   icon: string
+  /** Optional banner image URL shown on the card header. Falls back to a local banner.jpg. */
+  banner?: string
   description: string
   fileSize: number
   sha256: string
   zipName?: string
+  /**
+   * Pack format version. `undefined`/`1` = legacy (bundled libraries/ +
+   * hand-assembled assets). `2` = v2: only creative content, the launcher
+   * resolves libraries/assets into a version-scoped cache at install time.
+   */
+  formatVersion?: number
+  /** Loader name, e.g. 'fabric'. */
+  loader?: string
+  /** Optional loader version, e.g. '0.16.10'. When set the loader jar is fetched at install. */
+  loaderVersion?: string
 }
 
 export type ModpackStatus =
