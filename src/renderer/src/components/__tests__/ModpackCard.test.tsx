@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { useState } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ModpackCard } from '../ModpackCard'
-import type { ModpackEntry } from '../../../../shared/types'
+import type { ModpackEntry, ModpackMeta } from '../../../../shared/types'
 
 /**
  * Spec §3 renderer-shell / D6: Play must stay disabled from click through
@@ -40,6 +40,13 @@ function readyEntry(id = 'pack-a'): ModpackEntry {
     },
     status: 'ready',
     installedVersion: '1.0.0'
+  }
+}
+
+function entryWithMeta(meta: Partial<ModpackMeta>): ModpackEntry {
+  return {
+    ...readyEntry(),
+    meta: { ...readyEntry().meta, ...meta }
   }
 }
 
@@ -144,5 +151,62 @@ describe('ModpackCard launch guard (D6)', () => {
 
     expect(screen.getByText('Descargando assets')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Iniciando...' })).toBeDisabled()
+  })
+})
+
+describe('ModpackCard images (icon + banner)', () => {
+  it('renders the banner URL when meta.banner is set', () => {
+    const { container } = render(
+      <ModpackCard
+        entry={entryWithMeta({
+          icon: '',
+          banner: 'https://example.com/banner.png'
+        })}
+        onPlay={vi.fn()}
+        onInstall={vi.fn()}
+        onDelete={vi.fn()}
+        onUnlink={vi.fn()}
+        isCreator={false}
+      />
+    )
+
+    expect(container.querySelector('img[src="https://example.com/banner.png"]')).toBeInTheDocument()
+  })
+
+  it('renders the circular instance icon with src=meta.icon when meta.icon is set', () => {
+    const { container } = render(
+      <ModpackCard
+        entry={entryWithMeta({
+          icon: 'https://example.com/icon.png',
+          banner: 'https://example.com/banner.png'
+        })}
+        onPlay={vi.fn()}
+        onInstall={vi.fn()}
+        onDelete={vi.fn()}
+        onUnlink={vi.fn()}
+        isCreator={false}
+      />
+    )
+
+    const icon = container.querySelector('img[src="https://example.com/icon.png"]')
+    expect(icon).toBeInTheDocument()
+    expect(icon).toHaveStyle({ borderRadius: '50%' })
+    expect(container.querySelector('img[src="https://example.com/banner.png"]')).toBeInTheDocument()
+  })
+
+  it('falls back to banner.jpg and renders no circular icon when icon/banner are empty', () => {
+    const { container } = render(
+      <ModpackCard
+        entry={entryWithMeta({ icon: '', banner: undefined })}
+        onPlay={vi.fn()}
+        onInstall={vi.fn()}
+        onDelete={vi.fn()}
+        onUnlink={vi.fn()}
+        isCreator={false}
+      />
+    )
+
+    expect(container.querySelector('img[src="banner.jpg"]')).toBeInTheDocument()
+    expect(container.querySelectorAll('img')).toHaveLength(1)
   })
 })

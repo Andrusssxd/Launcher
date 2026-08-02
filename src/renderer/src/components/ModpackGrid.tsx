@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ModpackCard } from './ModpackCard'
 import { useModpackStore } from '../store/modpackStore'
 import { showToast } from './ToastContainer'
@@ -24,6 +24,9 @@ export function ModpackGrid({
   onInstallingRef
 }: ModpackGridProps): JSX.Element {
   const gridInstallingRef = useRef<string | null>(null)
+  // Ids currently installing — flips the card into the extracting/busy state so
+  // the button shows "Instalando..." instead of staying "Instalar" the whole run.
+  const [installingIds, setInstallingIds] = useState<Record<string, boolean>>({})
   const {
     modpacks,
     launchStatus,
@@ -48,7 +51,9 @@ export function ModpackGrid({
         const installed = installedMap.get(p.meta.id)
         return {
           meta: p.meta,
-          status: installed ? 'ready' as const : 'not_downloaded' as const,
+          status: installed
+            ? 'ready' as const
+            : (installingIds[p.meta.id] ? 'extracting' as const : 'not_downloaded' as const),
           installedVersion: installed ? installed.installedVersion : null,
           error: installed?.error
         }
@@ -65,10 +70,14 @@ export function ModpackGrid({
           meta: { ...m.meta, version: update.latestVersion }
         }
       }
+      // Reinstall in progress — reflect the busy state on the card immediately.
+      if (installingIds[m.meta.id]) {
+        return { ...m, status: 'extracting' as const }
+      }
       return m
     })
     return [...installed, ...pending]
-  }, [modpacks, pendingModpacks, availableUpdates])
+  }, [modpacks, pendingModpacks, availableUpdates, installingIds])
 
   // Fetch modpacks on mount
   useEffect(() => {
@@ -78,6 +87,7 @@ export function ModpackGrid({
   const handleInstall = async (id: string): Promise<void> => {
     if (gridInstallingRef.current) return
     gridInstallingRef.current = id
+    setInstallingIds((prev) => ({ ...prev, [id]: true }))
     try {
       onInstallingRef?.(id)
 
@@ -88,7 +98,7 @@ export function ModpackGrid({
         await window.api.modpack.updateByCode(id)
         useModpackStore.getState().clearUpdate(id)
         useModpackStore.getState().removeLaunchStatus(id)
-        refresh()
+        await refresh()
         return
       }
 
@@ -97,20 +107,25 @@ export function ModpackGrid({
       if (pending) {
         await window.api.modpack.installByCode(pending.code, pending.repoOwner, pending.repoName)
         onRemovePending?.(id)
-        refresh()
+        await refresh()
         return
       }
       // Regular install
       const entry = modpacks.find((m) => m.meta.id === id)
       if (!entry) return
       await window.api.modpack.install(entry.meta)
-      refresh()
+      await refresh()
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Install failed'
       showToast({ message, type: 'error', duration: 6000 })
       console.error('Install error:', message)
     } finally {
       gridInstallingRef.current = null
+      setInstallingIds((prev) => {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
       onInstallingRef?.(null)
     }
   }

@@ -92,8 +92,15 @@ export function ModpackCard({
   const statusStyle = STATUS_STYLES[status] || STATUS_STYLES.error
   const isReady = status === 'ready'
   const isInstalled = isReady || status === 'error'
+  // Busy during install/update: either the entry status transitioned, or the
+  // live launch status reports an install layer ('download'/'extract'/'cleanup').
   const isBusy =
-    status === 'downloading' || status === 'decrypting' || status === 'extracting'
+    status === 'downloading' ||
+    status === 'decrypting' ||
+    status === 'extracting' ||
+    launchState === 'download' ||
+    launchState === 'extract' ||
+    launchState === 'cleanup'
   const isLaunching =
     launchState === 'preparing' ||
     launchState === 'preparing_modpack' ||
@@ -319,6 +326,7 @@ export function ModpackCard({
       {/* ─── Icon Area ─────────────────────────────────────── */}
       <div
         style={{
+          position: 'relative',
           width: '100%',
           height: 60,
           display: 'flex',
@@ -329,7 +337,7 @@ export function ModpackCard({
         }}
       >
         <img
-          src="banner.jpg"
+          src={meta.banner || 'banner.jpg'}
           alt={meta.name}
           style={{
             width: '100%',
@@ -338,6 +346,23 @@ export function ModpackCard({
             objectPosition: 'center 40%'
           }}
         />
+        {meta.icon && (
+          <img
+            src={meta.icon}
+            alt={meta.name}
+            style={{
+              position: 'absolute',
+              bottom: 4,
+              left: 4,
+              width: 44,
+              height: 44,
+              borderRadius: '50%',
+              objectFit: 'cover',
+              border: '2px solid #121214',
+              backgroundColor: '#1e1e24'
+            }}
+          />
+        )}
       </div>
 
       {/* ─── Content ───────────────────────────────────────── */}
@@ -473,7 +498,7 @@ export function ModpackCard({
               }}
             >
               {downloadIcon}
-              {isBusy ? 'Trabajando...' : 'Instalar'}
+              {isBusy ? 'Instalando...' : 'Instalar'}
             </button>
           )}
 
@@ -506,7 +531,7 @@ export function ModpackCard({
               }}
             >
               {updateIcon}
-              {isBusy ? 'Trabajando...' : 'Actualizar'}
+              {isBusy ? 'Actualizando...' : 'Actualizar'}
             </button>
           )}
 

@@ -1,6 +1,5 @@
 import { useState, useCallback, useRef } from 'react'
 import type { ModpackEntry, ModpackMeta, ObfuscationProgress } from '../../../shared/types'
-import { LogConsole } from './LogConsole'
 
 interface ModpackDetailProps {
   entry: ModpackEntry
@@ -319,7 +318,7 @@ export function ModpackDetail({
                 }}
               >
                 {updateIcon}
-                {isBusy ? 'TRABAJANDO...' : 'ACTUALIZAR'}
+                {isBusy ? 'ACTUALIZANDO...' : 'ACTUALIZAR'}
               </button>
             )}
 
@@ -625,8 +624,8 @@ export function ModpackDetail({
           </div>
         )}
 
-        {/* Launch log console — live stdout/stderr while launching (D7) */}
-        {launchState && <LogConsole />}
+        {/* Launch log console — removed: the in-detail console looked broken
+            during installs and was replaced by the game console overlay. */}
 
         {/* Error */}
         {status === 'error' && error && (

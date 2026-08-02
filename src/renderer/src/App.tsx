@@ -87,7 +87,8 @@ function Sidebar({
   onLogout,
   onAddByCode,
   isPremium,
-  session
+  session,
+  modpackIcons
 }: {
   modpackIds: string[]
   activeModpackId: string | null
@@ -100,6 +101,7 @@ function Sidebar({
   onAddByCode: () => void
   isPremium: boolean
   session: AuthSession | null
+  modpackIcons: Record<string, string | undefined>
 }): JSX.Element {
   return (
     <nav className="sidebar">
@@ -127,28 +129,34 @@ function Sidebar({
           <div style={{ width: 20, height: 1, backgroundColor: '#1e1e24', margin: '4px 0' }} />
         )}
 
-        {/* Modpack circular icons */}
-        {modpackIds.map((id) => (
-          <div key={id} className="sidebar-icon-wrapper">
-            <button
-              className={`sidebar-icon ${activeModpackId === id ? 'active' : ''}`}
-              onClick={() => onSelectModpack(id)}
-              title={id}
-            >
-              <img
-                src="extremo.png"
-                alt={id}
-                style={{
-                  width: 20,
-                  height: 20,
-                  borderRadius: 4,
-                  objectFit: 'cover'
-                }}
-              />
-            </button>
-            <span className="sidebar-icon-tooltip">{id}</span>
-          </div>
-        ))}
+        {/* Modpack circular icons — real instance icon (installed + pending), fallback a extremo.png */}
+        {modpackIds.map((id) => {
+          const icon = modpackIcons[id]
+          return (
+            <div key={id} className="sidebar-icon-wrapper">
+              <button
+                className={`sidebar-icon ${activeModpackId === id ? 'active' : ''}`}
+                onClick={() => onSelectModpack(id)}
+                title={id}
+              >
+                <img
+                  src={icon || 'extremo.png'}
+                  alt={id}
+                  onError={(e) => {
+                    e.currentTarget.src = 'extremo.png'
+                  }}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 4,
+                    objectFit: 'cover'
+                  }}
+                />
+              </button>
+              <span className="sidebar-icon-tooltip">{id}</span>
+            </div>
+          )
+        })}
       </div>
 
       {/* Bottom section */}
@@ -373,6 +381,15 @@ function App(): JSX.Element {
     const installedIds = modpacks.map((m) => m.meta.id)
     const pendingIds = pendingModpacks.map((m) => m.meta.id)
     return [...installedIds, ...pendingIds.filter((id) => !installedIds.includes(id))]
+  }, [modpacks, pendingModpacks])
+
+  // Instance icons for the sidebar: installed modpacks first, then pending
+  // (code-added) modpacks so a not-yet-installed instance still shows its icon.
+  const modpackIcons = useMemo(() => {
+    const icons: Record<string, string | undefined> = {}
+    for (const m of modpacks) icons[m.meta.id] = m.meta.icon
+    for (const p of pendingModpacks) icons[p.meta.id] = p.meta.icon
+    return icons
   }, [modpacks, pendingModpacks])
 
   const selectedEntry = useMemo(() => {
@@ -609,6 +626,7 @@ function App(): JSX.Element {
           onAddByCode={() => setShowCodeDialog(true)}
           isPremium={session?.provider === 'microsoft'}
           session={session}
+          modpackIcons={modpackIcons}
         />
       )}
 
