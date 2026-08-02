@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ModpackEntry, ModpackUpdateInfo, ObfuscationProgress } from '../../../shared/types'
+import type { ModpackEntry, ModpackMeta, ModpackUpdateInfo, ObfuscationProgress } from '../../../shared/types'
 
 interface ModpackStore {
   modpacks: ModpackEntry[]
@@ -14,6 +14,18 @@ interface ModpackStore {
   clearUpdate: (id: string) => void
   setCheckingUpdates: (checking: boolean) => void
   refresh: () => Promise<void>
+}
+
+// Overrides meta.version with the update's latest version so detail views fire
+// ACTUALIZAR (same trick as ModpackGrid). Returns the entry unchanged when there
+// is no update or the version is already current — a stale store entry must not
+// produce a bogus update button.
+export function mergeUpdateIntoEntry<T extends { meta: ModpackMeta }>(
+  entry: T,
+  update: ModpackUpdateInfo | undefined
+): T {
+  if (!update || update.latestVersion === entry.meta.version) return entry
+  return { ...entry, meta: { ...entry.meta, version: update.latestVersion } }
 }
 
 export const useModpackStore = create<ModpackStore>((set) => ({
