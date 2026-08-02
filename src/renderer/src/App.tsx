@@ -241,6 +241,20 @@ function Sidebar({
 
 /* ─── App ────────────────────────────────────────────────── */
 
+/**
+ * Gate for the GameConsole overlay (F4/CL-2): the overlay renders only while a
+ * game is playing AND the user has not disabled it via the consoleEnabled
+ * setting. `consoleEnabled` defaults to true, so an unset value keeps the
+ * previous behavior. The LAUNCH_LOG subscription and the 500-line log buffer
+ * stay active regardless of this gate.
+ */
+export function shouldShowGameConsole(
+  visible: boolean,
+  consoleEnabled: boolean | undefined
+): boolean {
+  return visible && consoleEnabled !== false
+}
+
 function App(): JSX.Element {
   const [page, setPage] = useState<Page>('login')
   const [session, setSession] = useState<AuthSession | null>(null)
@@ -726,8 +740,8 @@ function App(): JSX.Element {
         <JavaWarningDialog source={javaWarning} onClose={handleJavaWarningResponse} />
       )}
 
-      {/* ─── Game Console overlay (visible while playing, D7) ── */}
-      {gameConsoleVisible && (
+      {/* ─── Game Console overlay (visible while playing, gated by consoleEnabled) ── */}
+      {shouldShowGameConsole(gameConsoleVisible, settings?.consoleEnabled) && (
         <GameConsole
           logs={launchLogLines.map((l) => l.line)}
           onStop={handleStopGame}

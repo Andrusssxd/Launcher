@@ -292,6 +292,34 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
         </label>
       </div>
 
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          marginBottom: 16
+        }}
+      >
+        <label
+          style={{
+            ...labelStyle,
+            marginBottom: 0,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={settings.consoleEnabled}
+            onChange={(e) => updateField('consoleEnabled', e.target.checked)}
+            style={{ width: 16, height: 16, cursor: 'pointer', accentColor: '#e8e8ed' }}
+          />
+          Mostrar consola del juego al jugar
+        </label>
+      </div>
+
       {/* ─── Java ───────────────────────────────────────────── */}
       <h3
         style={{
