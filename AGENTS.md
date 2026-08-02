@@ -41,6 +41,8 @@ Order: `lint -> typecheck -> build`
 - **Offline UUID**: Java's `UUID.nameUUIDFromBytes` — MD5 of `"OfflinePlayer:" + username` with version/variant bit-twiddling. Do NOT use `uuid.v3()`.
 - **Microsoft OAuth**: `MICROSOFT_CLIENT_ID` is a placeholder (`00000000-...`). Requires Azure app registration to function.
 - **Electron**: `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`. Preload → renderer communication only via `contextBridge` + `ipcRenderer.invoke`.
+- **Game process lifecycle**: the game spawns DETACHED + `unref()` so closing the launcher leaves the game running; the in-app Stop button (`killProcess`/treeKill via cancel/cancelLaunch/watchdog) is the intended way to terminate it. Do NOT re-add a `before-quit`/`will-quit` treeKill of the child.
+- **Console overlay**: the in-game console (GameConsole) renders only when `consoleEnabled` is on (default true, toggle in Settings). The `onLog` LAUNCH_LOG subscription and 500-line buffer stay unconditionally active — the gate covers the overlay mount only.
 - **No tests, no CI**.
 - **~30 pre-existing ESLint warnings** (any, console) — tolerated.
 - **Format**: Prettier — no semicolons, single quotes, no trailing commas, printWidth 100.
