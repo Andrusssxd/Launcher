@@ -10,10 +10,10 @@ import { SkinSelector } from './components/SkinSelector'
 import { GameConsole } from './components/GameConsole'
 import { ToastContainer, showToast } from './components/ToastContainer'
 import { UpdateNotification } from './components/UpdateNotification'
-import { useModpackStore } from './store/modpackStore'
+import { mergeUpdateIntoEntry, useModpackStore } from './store/modpackStore'
 import { useLaunchStore } from './store/launchStore'
 import { useIpcEvent } from './hooks/useIpcEvent'
-import type { AuthSession, AppSettings, ModpackMeta, LaunchState, LaunchLogLine, ObfuscationProgress, PendingModpack, JavaWarningDialogResult, WindowErrorPayload } from '../../shared/types'
+import type { AuthSession, AppSettings, ModpackEntry, ModpackMeta, LaunchState, LaunchLogLine, ObfuscationProgress, PendingModpack, JavaWarningDialogResult, WindowErrorPayload } from '../../shared/types'
 
 import './styles.css'
 
@@ -259,7 +259,7 @@ function App(): JSX.Element {
   const launchSeqRef = useRef(0)
   const launchSeqByIdRef = useRef<Record<string, number>>({})
 
-  const { modpacks, launchStatus, refresh, setLaunchStatus, removeLaunchStatus } =
+  const { modpacks, availableUpdates, launchStatus, refresh, setLaunchStatus, removeLaunchStatus } =
     useModpackStore()
   const launchLogLines = useLaunchStore((s) => s.logLines)
 
@@ -395,17 +395,30 @@ function App(): JSX.Element {
   const selectedEntry = useMemo(() => {
     if (!selectedModpackId) return null
     const installed = modpacks.find((m) => m.meta.id === selectedModpackId)
-    if (installed) return installed
-    const pending = pendingModpacks.find((m) => m.meta.id === selectedModpackId)
-    if (pending) {
-      return {
-        meta: pending.meta,
-        status: 'not_downloaded' as const,
-        installedVersion: null
-      }
+    const pending = installed
+      ? undefined
+      : pendingModpacks.find((m) => m.meta.id === selectedModpackId)
+    const entry: ModpackEntry | null = installed ?? (pending
+      ? {
+          meta: pending.meta,
+          status: 'not_downloaded' as const,
+          installedVersion: null
+        }
+      : null)
+    if (!entry) return null
+    // Same override trick as ModpackGrid so the detail view fires ACTUALIZAR.
+    // The guard keeps a stale store entry (user already updated) from showing a
+    // bogus button; pending ids never appear in availableUpdates — defensive.
+    const update = availableUpdates[selectedModpackId]
+    if (
+      update &&
+      entry.status !== 'not_downloaded' &&
+      update.latestVersion !== entry.meta.version
+    ) {
+      return mergeUpdateIntoEntry(entry, update)
     }
-    return null
-  }, [modpacks, pendingModpacks, selectedModpackId])
+    return entry
+  }, [modpacks, pendingModpacks, selectedModpackId, availableUpdates])
 
   const handleLogin = useCallback(
     (s: AuthSession) => {

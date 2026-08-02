@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { useModpackStore } from '../modpackStore'
+import { mergeUpdateIntoEntry, useModpackStore } from '../modpackStore'
 import type { ModpackEntry, ModpackUpdateInfo } from '../../../../shared/types'
 
 function mockModpack(id: string, overrides?: Partial<ModpackEntry>): ModpackEntry {
@@ -147,5 +147,58 @@ describe('modpackStore', () => {
 
     useModpackStore.getState().setCheckingUpdates(false)
     expect(useModpackStore.getState().checkingUpdates).toBe(false)
+  })
+})
+
+describe('mergeUpdateIntoEntry', () => {
+  const update: ModpackUpdateInfo = {
+    id: 'pack-a',
+    installedVersion: '1.0.0',
+    latestVersion: '1.1.0',
+    code: 'abcdef',
+    repoOwner: 'owner',
+    repoName: 'repo',
+  }
+
+  it('overrides meta.version with the update latest version and preserves the rest', () => {
+    const entry = mockModpack('pack-a', { status: 'ready', installedVersion: '1.0.0' })
+
+    const merged = mergeUpdateIntoEntry(entry, update)
+
+    expect(merged.meta.version).toBe('1.1.0')
+    // Non-version fields survive the override on both entry and meta levels.
+    expect(merged.meta.id).toBe('pack-a')
+    expect(merged.meta.mcVersion).toBe('1.21')
+    expect(merged.status).toBe('ready')
+    expect(merged.installedVersion).toBe('1.0.0')
+  })
+
+  it('returns the entry unchanged when no update is available', () => {
+    const entry = mockModpack('pack-a')
+
+    const merged = mergeUpdateIntoEntry(entry, undefined)
+
+    expect(merged).toBe(entry)
+    expect(merged.meta.version).toBe('1.0.0')
+  })
+
+  it('returns the entry unchanged when the update version equals meta.version (stale store — no bogus ACTUALIZAR)', () => {
+    const entry = mockModpack('pack-a', { status: 'ready', installedVersion: '1.1.0' })
+    entry.meta = { ...entry.meta, version: '1.1.0' }
+    const stale = { ...update, latestVersion: '1.1.0' }
+
+    const merged = mergeUpdateIntoEntry(entry, stale)
+
+    expect(merged).toBe(entry)
+    expect(merged.meta.version).toBe('1.1.0')
+  })
+
+  it('does not mutate the original entry', () => {
+    const entry = mockModpack('pack-a', { status: 'ready' })
+
+    mergeUpdateIntoEntry(entry, update)
+
+    expect(entry.meta.version).toBe('1.0.0')
+    expect(entry.status).toBe('ready')
   })
 })
