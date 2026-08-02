@@ -4,7 +4,7 @@ import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { getConfig } from '../store/configStore'
 import { AppError, ErrorCode } from '../../shared/errors'
-import type { ElybyResolveResult } from '../../shared/types'
+import type { AuthSession, ElybyResolveResult } from '../../shared/types'
 
 // ─── Endpoints ───────────────────────────────────────────
 // Verified live at implementation time (2026-08):
@@ -380,8 +380,7 @@ async function cacheFromMetadata(
   return toResult(username, entry, skin.url, capeUrl)
 }
 
-async function pngFallbackResolve(username: string, index: CacheIndex): Promise<ElybyResolveResult> {
-  const buf = await fetchBinary(SKIN_PNG_URL(username))
+async function pngFallbackResolve(username: string, index: CacheIndex): Promise<ElybyResolveResult> {  const buf = await fetchBinary(SKIN_PNG_URL(username))
   if (!buf) {
     saveIndex(index)
     return { status: 'not_found', username, model: 'wide', capeUrl: null, headUrl: HEAD_URL(username) }
@@ -409,4 +408,15 @@ async function pngFallbackResolve(username: string, index: CacheIndex): Promise<
   evictIfOverCap(index)
   saveIndex(index)
   return toResult(username, entry, SKIN_PNG_URL(username), null)
+}
+
+/**
+ * Resolves the skin for a launch session. The target username is the
+ * per-account `elybyUsername` setting when set (non-empty), otherwise the
+ * session's own username (offline or premium).
+ */
+export async function resolveForSession(session: AuthSession): Promise<ElybyResolveResult> {
+  const configured = getConfig('elybyUsername')
+  const target = configured && configured.trim() ? configured : session.username
+  return resolve(target)
 }

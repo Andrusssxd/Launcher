@@ -7,6 +7,7 @@ import { app } from 'electron'
 import { getConfig } from '../../store/configStore'
 import * as SkinService from '../SkinService'
 import fixture from './fixtures/elyby-skin-response.json'
+import type { OfflineSession } from '../../../shared/types'
 
 // ─── Mocks ───────────────────────────────────────────────
 // global.fetch is replaced per-test; unexpected calls reject so an
@@ -438,6 +439,83 @@ describe('cache', () => {
     expect(result.capeCachePath).toBe(path.join(CACHE_DIR(), 'playera', 'cape.png'))
     expect(result.capeUrl).toBe('https://example.com/cape.png')
     expect(fs.existsSync(result.capeCachePath!)).toBe(true)
+  })
+})
+
+// ─── 1.5 resolveForSession(session) ─────────────────────
+
+describe('resolveForSession', () => {
+  const offlineSession: OfflineSession = {
+    provider: 'offline',
+    username: 'OfflineGuy',
+    uuid: 'uuid',
+    accessToken: 'token',
+    expiresAt: 0,
+    skin: null,
+  }
+
+  it('targets elybyUsername when the setting is set, ignoring session.username', async () => {
+    mockGetConfig.mockImplementation((key) =>
+      key === 'elybyUsername' ? 'ElyUser' : key === 'skinModel' ? 'wide' : null
+    )
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolveForSession(offlineSession)
+
+    expect(result.status).toBe('ok')
+    expect(mockFetch.mock.calls[0][0]).toBe('https://skinsystem.ely.by/textures/ElyUser')
+    expect(result.username).toBe('ElyUser')
+  })
+
+  it('falls back to session.username when elybyUsername is null', async () => {
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolveForSession(offlineSession)
+
+    expect(result.status).toBe('ok')
+    expect(mockFetch.mock.calls[0][0]).toBe('https://skinsystem.ely.by/textures/OfflineGuy')
+    expect(result.username).toBe('OfflineGuy')
+  })
+
+  it('falls back to session.username when elybyUsername is an empty string', async () => {
+    mockGetConfig.mockImplementation((key) =>
+      key === 'elybyUsername' ? '' : key === 'skinModel' ? 'wide' : null
+    )
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolveForSession(offlineSession)
+
+    expect(result.status).toBe('ok')
+    expect(mockFetch.mock.calls[0][0]).toBe('https://skinsystem.ely.by/textures/OfflineGuy')
+  })
+
+  it('uses the same target logic for a premium session shape', async () => {
+    mockGetConfig.mockImplementation((key) =>
+      key === 'elybyUsername' ? 'ElyUser' : key === 'skinModel' ? 'wide' : null
+    )
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolveForSession({
+      provider: 'microsoft',
+      username: 'PremiumGuy',
+      uuid: 'uuid',
+      accessToken: 'token',
+      refreshToken: 'r',
+      expiresAt: 0,
+      skin: null,
+      skinHeadUrl: '',
+    })
+
+    expect(result.status).toBe('ok')
+    expect(mockFetch.mock.calls[0][0]).toBe('https://skinsystem.ely.by/textures/ElyUser')
   })
 })
 
