@@ -300,6 +300,8 @@ export interface AppSettings {
   useRamDisk: boolean
   ramDiskSize: number
   autoCleanup: boolean
+  /** Show the in-game console overlay while playing (default true). */
+  consoleEnabled: boolean
   lastModpackId: string | null
   skippedUpdateVersion: string | null
   creatorUsername: string

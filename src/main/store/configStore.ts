@@ -45,6 +45,7 @@ const appSettingsSchema = z.object({
   useRamDisk: z.boolean().default(false),
   ramDiskSize: z.number().int().min(512).max(65536).default(2048),
   autoCleanup: z.boolean().default(true),
+  consoleEnabled: z.boolean().default(true),
   lastModpackId: z.string().nullable().default(null),
   skippedUpdateVersion: z.string().nullable().default(null),
   creatorUsername: z.string().default(''),

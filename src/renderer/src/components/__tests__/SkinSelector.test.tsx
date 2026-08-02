@@ -40,6 +40,7 @@ function makeSettings(overrides?: Partial<AppSettings>): AppSettings {
     useRamDisk: false,
     ramDiskSize: 2048,
     autoCleanup: true,
+    consoleEnabled: true,
     lastModpackId: null,
     skippedUpdateVersion: null,
     creatorUsername: '',
