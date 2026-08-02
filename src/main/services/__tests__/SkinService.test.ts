@@ -519,4 +519,25 @@ describe('resolveForSession', () => {
   })
 })
 
+// ─── 2.2 clearSkinCache (backing the skin:elyby-clear-cache channel) ──
+
+describe('clearSkinCache', () => {
+  it('removes the whole skin cache directory (index + per-user dirs)', () => {
+    seedEntry('playera', { fetchedAt: Date.now(), files: ['skin.png', 'cape.png'] })
+    seedEntry('playerb', { fetchedAt: Date.now() })
+    expect(fs.existsSync(CACHE_DIR())).toBe(true)
+
+    SkinService.clearSkinCache()
+
+    expect(fs.existsSync(CACHE_DIR())).toBe(false)
+  })
+
+  it('is a no-op when no cache exists yet', () => {
+    expect(fs.existsSync(CACHE_DIR())).toBe(false)
+
+    expect(() => SkinService.clearSkinCache()).not.toThrow()
+    expect(fs.existsSync(CACHE_DIR())).toBe(false)
+  })
+})
+
 

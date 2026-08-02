@@ -5,6 +5,7 @@ import type {
   AppErrorJson,
   DetectionSource,
   DownloadProgress,
+  ElybyResolveResult,
   JavaInstallation,
   JavaWarningDialogResult,
   LaunchConfig,
@@ -85,6 +86,8 @@ export const LIBRARIES_VERIFY = 'libraries:verify'
 
 export const SKIN_SELECT_FILE = 'skin:select-file'
 export const SKIN_READ_BASE64 = 'skin:read-base64'
+export const SKIN_ELYBY_RESOLVE = 'skin:elyby-resolve'
+export const SKIN_ELYBY_CLEAR_CACHE = 'skin:elyby-clear-cache'
 
 // ─── App Channels ──────────────────────────────────────
 
@@ -140,6 +143,8 @@ export interface Channels {
     [UPDATER_INSTALL]: void
     [SKIN_SELECT_FILE]: void
     [SKIN_READ_BASE64]: string
+    [SKIN_ELYBY_RESOLVE]: { username: string }
+    [SKIN_ELYBY_CLEAR_CACHE]: void
     [LIBRARIES_VERIFY]: void
   }
   response: {
@@ -175,6 +180,8 @@ export interface Channels {
     [UPDATER_INSTALL]: void
     [SKIN_SELECT_FILE]: string | null
     [SKIN_READ_BASE64]: string
+    [SKIN_ELYBY_RESOLVE]: ElybyResolveResult
+    [SKIN_ELYBY_CLEAR_CACHE]: void
     [LIBRARIES_VERIFY]: LibraryVerifyResult
   }
   event: {

@@ -420,3 +420,12 @@ export async function resolveForSession(session: AuthSession): Promise<ElybyReso
   const target = configured && configured.trim() ? configured : session.username
   return resolve(target)
 }
+
+/**
+ * Deletes the entire skin cache directory (`{userData}/skins`), index and
+ * per-user texture dirs included. Backs the `skin:elyby-clear-cache` channel;
+ * the next resolve() rebuilds the cache from scratch.
+ */
+export function clearSkinCache(): void {
+  fs.rmSync(getCacheDir(), { recursive: true, force: true })
+}

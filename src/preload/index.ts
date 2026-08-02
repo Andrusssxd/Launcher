@@ -21,6 +21,8 @@ import {
   JAVA_WARNING_RESPONSE,
   SKIN_SELECT_FILE,
   SKIN_READ_BASE64,
+  SKIN_ELYBY_RESOLVE,
+  SKIN_ELYBY_CLEAR_CACHE,
   LIBRARIES_VERIFY
 } from '../shared/ipcChannels'
 import type {
@@ -34,6 +36,7 @@ import type {
   AppSettings,
   PremiumSession,
   AuthSession,
+  ElybyResolveResult,
   JavaInstallation,
   JavaWarningDialogResult,
   LibraryVerifyResult,
@@ -120,7 +123,10 @@ const api = {
   },
   skin: {
     selectFile: (): Promise<string | null> => ipcRenderer.invoke(SKIN_SELECT_FILE),
-    readBase64: (path: string): Promise<string> => ipcRenderer.invoke(SKIN_READ_BASE64, path)
+    readBase64: (path: string): Promise<string> => ipcRenderer.invoke(SKIN_READ_BASE64, path),
+    resolveElyby: (username: string): Promise<ElybyResolveResult> =>
+      ipcRenderer.invoke(SKIN_ELYBY_RESOLVE, { username }),
+    clearElybyCache: (): Promise<void> => ipcRenderer.invoke(SKIN_ELYBY_CLEAR_CACHE)
   },
   app: {
     version: (): Promise<string> => ipcRenderer.invoke('app:version'),
