@@ -1687,8 +1687,13 @@ export async function launchModpack(
     child = spawn(config.javaPath, [`@${argFile}`], {
       cwd: config.gameDir,
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
+      windowsHide: true,
+      detached: true,
     })
+    // Detached + unref (CL-3): the game runs in its own process group and is
+    // not tied to the launcher's lifetime — closing the launcher leaves the
+    // game running. Stop/cancel and the watchdog still kill the process tree.
+    child.unref()
     console.log(`[Launch] spawn() returned, PID=${child.pid}`)
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error'
@@ -1847,16 +1852,6 @@ export async function launchModpack(
       currentPid = null
       resolveExit(null)
     })
-  })
-
-  // 10. Register before-quit handler
-  const beforeQuitHandler = () => {
-    killProcess(onLog).catch(() => {})
-  }
-  app.on('before-quit', beforeQuitHandler)
-
-  exitPromise.finally(() => {
-    app.removeListener('before-quit', beforeQuitHandler)
   })
 
   return {
