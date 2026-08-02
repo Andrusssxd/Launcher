@@ -50,6 +50,7 @@ const appSettingsSchema = z.object({
   creatorUsername: z.string().default(''),
   skinPath: z.string().nullable().default(null),
   skinModel: z.enum(['wide', 'slim']).default('wide'),
+  elybyUsername: z.string().nullable().default(null),
   // Fallbacks are for the packaged app (no .env available).
   // In dev mode, .env overrides via process.env.
   githubRepoOwner: z.string().default(process.env.GITHUB_OWNER || 'Andrusssxd'),

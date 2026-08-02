@@ -5,7 +5,32 @@ export type AuthProvider = 'microsoft' | 'offline'
 export interface SkinData {
   url: string
   model: 'default' | 'slim'
-  source: 'mojang' | 'elyby'
+  source: 'mojang' | 'elyby' | 'local'
+  /** Optional cape texture URL (Ely.by resolution only). */
+  capeUrl?: string
+}
+
+/**
+ * Result of resolving a skin for a username through the Ely.by skin system.
+ * `status: 'ok'` carries texture URLs and (when cached) local paths.
+ */
+export interface ElybyResolveResult {
+  status: 'ok' | 'not_found' | 'error'
+  username: string
+  model: 'wide' | 'slim'
+  /** Remote skin texture URL (Ely.by metadata or the PNG fallback endpoint). */
+  skinUrl?: string
+  /** Local file URL of the cached skin texture, for offline renderer previews. */
+  skinDataUrl?: string
+  /** Remote cape texture URL; null when the profile has no cape. */
+  capeUrl?: string | null
+  /** Head avatar URL for UI. */
+  headUrl?: string
+  /** Absolute path of the cached skin PNG (used for game injection). */
+  cachePath?: string
+  /** Absolute path of the cached cape PNG (used for game injection). */
+  capeCachePath?: string
+  error?: AppErrorJson
 }
 
 export interface PremiumSession {
@@ -305,6 +330,11 @@ export interface AppSettings {
   creatorUsername: string
   skinPath: string | null
   skinModel: 'wide' | 'slim'
+  /**
+   * Per-account Ely.by username used to resolve skins for offline sessions.
+   * When null/empty, the offline session username is used instead.
+   */
+  elybyUsername: string | null
   githubRepoOwner: string
   githubRepoName: string
 }
