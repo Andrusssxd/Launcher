@@ -47,23 +47,163 @@ export const LAUNCH_STAGE_MIN: Record<LaunchProgressStage, number> = {
 
 // ─── Best-effort async guard (skin injection) ──────────
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+/**
+ * True when the file starts with a real PNG signature. CustomSkinLoader's
+ * LocalSkin loader serves the file bytes as PNG (checkPNG=false), so a WebP
+ * or JPEG renamed to `.png` makes Minecraft fail with "Bad PNG Signature".
+ */
+function isPngFile(src: string): boolean {
+  try {
+    return readFileSync(src).subarray(0, 8).equals(PNG_MAGIC)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Copy a skin/cape texture into the CustomSkinLoader LocalSkin tree.
  * Convention (verified 2026-08 against xfl03/MCCustomSkinLoader docs):
  * `LocalSkin/skins/{USERNAME}.png`, `LocalSkin/capes/{USERNAME}.png` and
  * `LocalSkin/elytras/{USERNAME}.png` live side by side.
+ *
+ * Returns the destination path on success, or `null` when the source is not
+ * a real PNG. In the invalid case any stale destination file is removed so
+ * CustomSkinLoader falls through to the next loader instead of serving bytes
+ * Minecraft cannot decode.
  */
 function copyToLocalSkin(
   src: string,
   modpackDir: string,
   username: string,
   kind: 'skins' | 'capes'
-): string {
+): string | null {
   const dir = join(modpackDir, 'CustomSkinLoader', 'LocalSkin', kind)
   mkdirSync(dir, { recursive: true })
   const dest = join(dir, `${username}.png`)
+  if (!isPngFile(src)) {
+    if (existsSync(dest)) rmSync(dest, { force: true })
+    return null
+  }
   copyFileSync(src, dest)
   return dest
+}
+
+/**
+ * CustomSkinLoader 15.0.1 default loadlist with `LocalSkin` moved directly
+ * after `GameProfile`. Offline users with an injected local skin must win
+ * over remote loaders — a plain CSL default lets a real Mojang account with
+ * the same name shadow the local skin. Remote loaders stay because a Legacy
+ * loader falls through when the local file is missing.
+ */
+const CSL_LOADLIST_LOCAL_FIRST: Array<Record<string, unknown>> = [
+  { name: 'GameProfile', type: 'GameProfile' },
+  {
+    name: 'LocalSkin',
+    type: 'Legacy',
+    checkPNG: false,
+    skin: 'LocalSkin/skins/{USERNAME}.png',
+    model: 'auto',
+    cape: 'LocalSkin/capes/{USERNAME}.png',
+    elytra: 'LocalSkin/elytras/{USERNAME}.png'
+  },
+  {
+    name: 'Mojang',
+    type: 'MojangAPI',
+    apiRoot: 'https://api.mojang.com/',
+    sessionRoot: 'https://sessionserver.mojang.com/'
+  },
+  { name: 'LittleSkin', type: 'CustomSkinAPI', root: 'https://littleskin.cn/csl/' },
+  { name: 'BlessingSkin', type: 'CustomSkinAPI', root: 'https://skin.prinzeugen.net/' },
+  { name: 'ElyBy', type: 'ElyByAPI', root: 'http://skinsystem.ely.by/textures/' },
+  {
+    name: 'TLauncher',
+    type: 'ElyByAPI',
+    root: 'https://auth.tlauncher.org/skin/profile/texture/login/'
+  },
+  {
+    name: 'GlitchlessGames',
+    type: 'ElyByAPI',
+    root: 'https://games.glitchless.ru/api/minecraft/users/profiles/textures/?nickname='
+  },
+  {
+    name: 'MinecraftCapes',
+    type: 'MinecraftCapesAPI',
+    root: 'https://api.minecraftcapes.net/profile/'
+  },
+  {
+    name: 'OptiFine',
+    type: 'Legacy',
+    checkPNG: false,
+    model: 'auto',
+    cape: 'https://optifine.net/capes/{USERNAME}.png'
+  },
+  {
+    name: 'CloakPlus',
+    type: 'Legacy',
+    checkPNG: false,
+    model: 'auto',
+    cape: 'http://161.35.130.99/capes/{USERNAME}.png'
+  },
+  {
+    name: 'Cosmetica',
+    type: 'Legacy',
+    checkPNG: false,
+    model: 'auto',
+    cape: 'https://api.cosmetica.cc/get/cloak?username={USERNAME}&uuid={STANDARD_UUID}&nothirdparty'
+  }
+]
+
+const CSL_DEFAULT_FIELDS: Record<string, unknown> = {
+  enableTransparentSkin: true,
+  forceLoadAllTextures: true,
+  enableCape: true,
+  threadPoolSize: 8,
+  enableLogStdOut: false,
+  cacheExpiry: 30,
+  forceUpdateSkull: false,
+  enableLocalProfileCache: false,
+  enableCacheAutoClean: false,
+  forceDisableCache: false
+}
+
+/**
+ * Make CustomSkinLoader prefer LocalSkin over remote loaders (Mojang, skin
+ * APIs) for the offline user whose skin is being injected. Reorders an
+ * existing config in place, or writes the CSL default template with
+ * LocalSkin first when no config exists yet (the modpack's first run).
+ */
+async function ensureLocalSkinFirst(modpackDir: string): Promise<void> {
+  const cfgPath = join(modpackDir, 'CustomSkinLoader', 'CustomSkinLoader.json')
+  let cfg: Record<string, unknown> & { loadlist?: unknown[] }
+  if (existsSync(cfgPath)) {
+    try {
+      cfg = JSON.parse(await readFile(cfgPath, 'utf-8')) as typeof cfg
+    } catch (err) {
+      console.warn('[Skin] CustomSkinLoader.json unreadable, leaving as-is:', err)
+      return
+    }
+    if (!Array.isArray(cfg.loadlist)) return
+    const list = cfg.loadlist
+    const nameOf = (l: unknown): string | undefined => (l as { name?: string } | null)?.name
+    const localIdx = list.findIndex((l) => nameOf(l) === 'LocalSkin')
+    if (localIdx === -1) return
+    const gpIdx = list.findIndex((l) => nameOf(l) === 'GameProfile')
+    if (localIdx === (gpIdx === -1 ? 0 : gpIdx + 1)) return
+    const [local] = list.splice(localIdx, 1)
+    const gpIdxNow = list.findIndex((l) => nameOf(l) === 'GameProfile')
+    list.splice(gpIdxNow === -1 ? 0 : gpIdxNow + 1, 0, local)
+  } else {
+    cfg = {
+      version: '15.0.1',
+      buildNumber: 40,
+      loadlist: CSL_LOADLIST_LOCAL_FIRST,
+      ...CSL_DEFAULT_FIELDS
+    }
+  }
+  await writeFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n', 'utf-8')
+  console.log('[Skin] CustomSkinLoader loadlist: LocalSkin wins over remote loaders')
 }
 
 export interface MonotonicProgressCounts {
@@ -1488,11 +1628,20 @@ export async function launchModpack(
       const skinSettings = getAllConfig()
       if (skinSettings.skinPath && existsSync(skinSettings.skinPath)) {
         const skinDest = copyToLocalSkin(skinSettings.skinPath, modpackDir, session.username, 'skins')
-        console.log(`[Skin] Injected local skin for ${session.username} -> ${skinDest}`)
-        if (skinSettings.capePath && existsSync(skinSettings.capePath)) {
-          const capeDest = copyToLocalSkin(skinSettings.capePath, modpackDir, session.username, 'capes')
-          console.log(`[Skin] Injected local cape for ${session.username} -> ${capeDest}`)
+        if (skinDest) {
+          console.log(`[Skin] Injected local skin for ${session.username} -> ${skinDest}`)
+          if (skinSettings.capePath && existsSync(skinSettings.capePath)) {
+            const capeDest = copyToLocalSkin(skinSettings.capePath, modpackDir, session.username, 'capes')
+            if (capeDest) {
+              console.log(`[Skin] Injected local cape for ${session.username} -> ${capeDest}`)
+            } else {
+              console.warn(`[Skin] Skipped cape ${skinSettings.capePath}: not a PNG (CustomSkinLoader needs PNG)`)
+            }
+          }
+        } else {
+          console.warn(`[Skin] Skipped skin ${skinSettings.skinPath}: not a PNG (CustomSkinLoader needs PNG)`)
         }
+        await ensureLocalSkinFirst(modpackDir)
       }
     } catch (err) {
       console.error('[Skin] Failed to inject skin:', err)

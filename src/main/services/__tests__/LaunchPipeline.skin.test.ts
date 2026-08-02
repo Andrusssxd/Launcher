@@ -8,6 +8,7 @@ const mockReaddirSync = vi.hoisted(() => vi.fn())
 const mockSpawn = vi.hoisted(() => vi.fn())
 const mockMkdirSync = vi.hoisted(() => vi.fn())
 const mockCopyFileSync = vi.hoisted(() => vi.fn())
+const mockReadFileSync = vi.hoisted(() => vi.fn())
 const mockGetAllConfig = vi.hoisted(() => vi.fn())
 const admZipMocks = vi.hoisted(() => ({
   getEntries: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('fs', async () => {
     readdirSync: mockReaddirSync,
     mkdirSync: mockMkdirSync,
     copyFileSync: mockCopyFileSync,
+    readFileSync: mockReadFileSync,
     createWriteStream: vi.fn(() => new PassThrough()),
     rmSync: vi.fn(),
     statSync: vi.fn(),
@@ -74,6 +76,7 @@ vi.mock('../../store/configStore', () => ({
 }))
 
 // ─── Module under test ──────────────────────────────────────────
+import * as fs from 'fs'
 import * as fsPromises from 'fs/promises'
 import { launchModpack } from '../LaunchPipeline'
 
@@ -140,11 +143,18 @@ function nativeJarEntries(): Array<{ name: string; isFile: () => boolean; isDire
 
 describe('LaunchPipeline — offline local skin injection (pure local)', () => {
   const existing = new Set<string>()
+  const invalidPng = new Set<string>()
 
   beforeEach(() => {
     vi.clearAllMocks()
     existing.clear()
+    invalidPng.clear()
     mockExistsSync.mockImplementation((p: unknown) => existing.has(String(p)))
+    mockReadFileSync.mockImplementation((p: unknown) => {
+      const s = String(p)
+      if (invalidPng.has(s)) return Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) // GIF magic
+      return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) // PNG magic
+    })
     mockReaddirSync.mockReturnValue([])
     mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: null })
     vi.mocked(fsPromises.readdir).mockResolvedValue([
@@ -318,5 +328,99 @@ describe('LaunchPipeline — offline local skin injection (pure local)', () => {
 
     expect(cslCopies()).toHaveLength(0)
     expect(mockSpawn).toHaveBeenCalled()
+  })
+
+  it('skips a non-PNG skin and removes the stale LocalSkin file instead of serving it', async () => {
+    mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: 'C:\\skins\\bad.png' })
+    existing.add('C:\\skins\\bad.png')
+    invalidPng.add('C:\\skins\\bad.png')
+    const staleDest = join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'skins', 'PlayerX.png')
+    existing.add(staleDest)
+
+    const onStatus = await runLaunch()
+
+    expect(cslCopies()).toHaveLength(0)
+    expect(fs.rmSync).toHaveBeenCalledWith(staleDest, { force: true })
+    expect(onStatus.mock.calls.some((s) => s[0].status === 'launching')).toBe(true)
+    expect(mockSpawn).toHaveBeenCalled()
+  })
+
+  it('injects the skin but skips a non-PNG cape (cape is validated independently)', async () => {
+    mockGetAllConfig.mockReturnValue({
+      memory: 4096,
+      jvmArgs: [],
+      skinPath: 'C:\\skins\\my.png',
+      capePath: 'C:\\capes\\bad.png',
+    })
+    existing.add('C:\\skins\\my.png')
+    existing.add('C:\\capes\\bad.png')
+    invalidPng.add('C:\\capes\\bad.png')
+
+    await runLaunch()
+
+    const copies = cslCopies()
+    expect(copies).toHaveLength(1)
+    expect(String(copies[0][1])).toContain('skins')
+    expect(mockSpawn).toHaveBeenCalled()
+  })
+
+  async function launchWithCslConfig(cslConfig: string | null): Promise<void> {
+    mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: 'C:\\skins\\my.png' })
+    existing.add('C:\\skins\\my.png')
+    const cfgPath = join(modpackDir, 'CustomSkinLoader', 'CustomSkinLoader.json')
+    if (cslConfig !== null) existing.add(cfgPath)
+    existing.add(join(APP_USER_DATA, 'libraries'))
+    existing.add(join(APP_USER_DATA, 'libraries', 'versions', '1.21.1', '1.21.1.json'))
+    existing.add(join(modpackDir, 'libraries'))
+    mockReaddirSync.mockReturnValue(nativeJarEntries() as any)
+    admZipMocks.getEntries.mockReturnValue([{ entryName: 'opengl.dll' }] as any)
+    vi.mocked(fsPromises.readFile).mockImplementation(async (p: unknown) => {
+      const s = String(p)
+      if (s.includes('versions')) return JSON.stringify(versionManifest)
+      if (s.includes('indexes')) return '{"objects":{}}'
+      if (s.includes('CustomSkinLoader.json')) return cslConfig ?? '{}'
+      return '{}'
+    })
+    const fetchMock = vi.fn(async (_url: string) => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await launchModpack(makeOfflineSession(), modpackDir, makeManifest({ mcVersion: '1.21.1' }), makeConfig(), vi.fn(), vi.fn())
+  }
+
+  function cslConfigWrite(): { loadlist: Array<{ name: string }> } {
+    const writes = vi.mocked(fsPromises.writeFile).mock.calls
+    const cfgWrite = writes.find((c) => String(c[0]).includes('CustomSkinLoader.json'))
+    expect(cfgWrite).toBeTruthy()
+    return JSON.parse(String(cfgWrite![1])) as { loadlist: Array<{ name: string }> }
+  }
+
+  it('reorders an existing CustomSkinLoader loadlist so LocalSkin wins over Mojang', async () => {
+    await launchWithCslConfig(
+      JSON.stringify({
+        version: '15.0.1',
+        buildNumber: 40,
+        loadlist: [
+          { name: 'GameProfile', type: 'GameProfile' },
+          { name: 'Mojang', type: 'MojangAPI', apiRoot: 'https://api.mojang.com/' },
+          { name: 'LocalSkin', type: 'Legacy', skin: 'LocalSkin/skins/{USERNAME}.png' },
+        ],
+      })
+    )
+
+    const saved = cslConfigWrite()
+    const names = saved.loadlist.map((l) => l.name)
+    expect(names[0]).toBe('GameProfile')
+    expect(names[1]).toBe('LocalSkin')
+    expect(names.indexOf('LocalSkin')).toBeLessThan(names.indexOf('Mojang'))
+  })
+
+  it('writes the LocalSkin-first template when the modpack has no CustomSkinLoader config yet', async () => {
+    await launchWithCslConfig(null)
+
+    const saved = cslConfigWrite()
+    const names = saved.loadlist.map((l) => l.name)
+    expect(names[0]).toBe('GameProfile')
+    expect(names[1]).toBe('LocalSkin')
+    expect(names.indexOf('LocalSkin')).toBeLessThan(names.indexOf('Mojang'))
   })
 })
