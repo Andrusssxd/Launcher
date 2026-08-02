@@ -226,6 +226,61 @@ describe('LaunchPipeline — offline local skin injection (pure local)', () => {
     expect(mockSpawn).toHaveBeenCalled()
   })
 
+  it('injects both the local skin AND the local cape under LocalSkin (skin + cape)', async () => {
+    mockGetAllConfig.mockReturnValue({
+      memory: 4096,
+      jvmArgs: [],
+      skinPath: 'C:\\skins\\my.png',
+      capePath: 'C:\\capes\\my.png',
+    })
+    existing.add('C:\\skins\\my.png')
+    existing.add('C:\\capes\\my.png')
+
+    await runLaunch()
+
+    const copies = cslCopies()
+    expect(copies).toHaveLength(2)
+    expect(copies[0][0]).toBe('C:\\skins\\my.png')
+    expect(copies[0][1]).toBe(join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'skins', 'PlayerX.png'))
+    // CustomSkinLoader LocalSkin cape convention (verified 2026-08 against
+    // xfl03/MCCustomSkinLoader docs): capes live in LocalSkin/capes/{USERNAME}.png
+    expect(copies[1][0]).toBe('C:\\capes\\my.png')
+    expect(copies[1][1]).toBe(join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'capes', 'PlayerX.png'))
+    expect(mockSpawn).toHaveBeenCalled()
+  })
+
+  it('injects only the skin when no cape is configured (cape is optional)', async () => {
+    mockGetAllConfig.mockReturnValue({
+      memory: 4096,
+      jvmArgs: [],
+      skinPath: 'C:\\skins\\my.png',
+      capePath: null,
+    })
+    existing.add('C:\\skins\\my.png')
+
+    await runLaunch()
+
+    const copies = cslCopies()
+    expect(copies).toHaveLength(1)
+    expect(String(copies[0][1])).toContain('skins')
+    expect(String(copies[0][1])).not.toContain('capes')
+  })
+
+  it('is a no-op when only a cape is configured (no skin, no cape copy)', async () => {
+    mockGetAllConfig.mockReturnValue({
+      memory: 4096,
+      jvmArgs: [],
+      skinPath: null,
+      capePath: 'C:\\capes\\my.png',
+    })
+    existing.add('C:\\capes\\my.png')
+
+    await runLaunch()
+
+    expect(cslCopies()).toHaveLength(0)
+    expect(mockSpawn).toHaveBeenCalled()
+  })
+
   it('never touches the skin injection for Microsoft sessions (regression guard)', async () => {
     mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: 'C:\\skins\\my.png' })
     existing.add('C:\\skins\\my.png')

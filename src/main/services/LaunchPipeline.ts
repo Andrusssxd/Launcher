@@ -1478,16 +1478,21 @@ export async function launchModpack(
 
   // 6b. Inject skin for CustomSkinLoader — only for offline users.
   // Microsoft users have their own skins managed by Mojang.
-  // Pure-local flow: the user's own skin PNG is copied into the
-  // CustomSkinLoader LocalSkin tree so every other client in the launcher
-  // sees it. Premium sessions stay untouched (premium UUID + Mojang skin);
-  // offline sessions use OfflinePlayer UUID + the local texture.
+  // Pure-local flow: the user's own skin PNG (and optional cape PNG) is
+  // copied into the CustomSkinLoader LocalSkin tree so every other client in
+  // the launcher sees it. Premium sessions stay untouched (premium UUID +
+  // Mojang skin); offline sessions use OfflinePlayer UUID + the local
+  // textures. A cape without a skin is a no-op — the skin is the anchor.
   if (session.provider !== 'microsoft') {
     try {
       const skinSettings = getAllConfig()
       if (skinSettings.skinPath && existsSync(skinSettings.skinPath)) {
         const skinDest = copyToLocalSkin(skinSettings.skinPath, modpackDir, session.username, 'skins')
         console.log(`[Skin] Injected local skin for ${session.username} -> ${skinDest}`)
+        if (skinSettings.capePath && existsSync(skinSettings.capePath)) {
+          const capeDest = copyToLocalSkin(skinSettings.capePath, modpackDir, session.username, 'capes')
+          console.log(`[Skin] Injected local cape for ${session.username} -> ${capeDest}`)
+        }
       }
     } catch (err) {
       console.error('[Skin] Failed to inject skin:', err)

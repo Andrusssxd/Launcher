@@ -305,6 +305,8 @@ export interface AppSettings {
   creatorUsername: string
   skinPath: string | null
   skinModel: 'wide' | 'slim'
+  /** Optional local cape PNG shared with other clients via CustomSkinLoader. */
+  capePath: string | null
   githubRepoOwner: string
   githubRepoName: string
 }
