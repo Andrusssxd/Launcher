@@ -129,7 +129,10 @@ body {
   z-index: 100;
   border-right: 1px solid #3a3a42;
   animation: sidebarFadeIn 0.25s ease-out;
+  -webkit-app-region: drag;
 }
+
+
 
 .sidebar-logo {
   width: 64px;
@@ -239,6 +242,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  -webkit-app-region: no-drag;
 }
 
 .sidebar-bottom {

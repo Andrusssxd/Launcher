@@ -15,10 +15,13 @@ import {
   LAUNCH_PLAY,
   LAUNCH_CANCEL,
   LAUNCH_STATUS,
+  LAUNCH_LOG,
+  WINDOW_ERROR,
   JAVA_SHOW_WARNING,
   JAVA_WARNING_RESPONSE,
   SKIN_SELECT_FILE,
-  SKIN_READ_BASE64
+  SKIN_READ_BASE64,
+  LIBRARIES_VERIFY
 } from '../shared/ipcChannels'
 import type {
   ModpackEntry,
@@ -26,12 +29,16 @@ import type {
   ModpackUpdateInfo,
   LaunchConfig,
   LaunchState,
+  LaunchLogLine,
   ObfuscationProgress,
   AppSettings,
+  PremiumSession,
   AuthSession,
   JavaInstallation,
   JavaWarningDialogResult,
-  PendingModpack
+  LibraryVerifyResult,
+  PendingModpack,
+  WindowErrorPayload
 } from '../shared/types'
 
 const api = {
@@ -73,6 +80,14 @@ const api = {
       ) => callback(state)
       ipcRenderer.on(LAUNCH_STATUS, handler)
       return () => ipcRenderer.removeListener(LAUNCH_STATUS, handler)
+    },
+    onLog: (callback: (line: LaunchLogLine) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        line: LaunchLogLine
+      ) => callback(line)
+      ipcRenderer.on(LAUNCH_LOG, handler)
+      return () => ipcRenderer.removeListener(LAUNCH_LOG, handler)
     }
   },
   auth: {
@@ -82,32 +97,7 @@ const api = {
         : ipcRenderer.invoke('auth:login'),
     logout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
     getSession: (): Promise<AuthSession | null> => ipcRenderer.invoke('auth:get-session'),
-    cancelLogin: (): Promise<void> => ipcRenderer.invoke('auth:cancel'),
-    onDeviceCode: (cb: (data: { userCode: string; verificationUri: string; expiresIn: number }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { userCode: string; verificationUri: string; expiresIn: number }) => cb(data)
-      ipcRenderer.on('auth:device-code', handler)
-      return () => { ipcRenderer.removeListener('auth:device-code', handler) }
-    },
-    onPolling: (cb: (data: { status: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { status: string }) => cb(data)
-      ipcRenderer.on('auth:polling', handler)
-      return () => { ipcRenderer.removeListener('auth:polling', handler) }
-    },
-    onProgress: (cb: (data: { step: string }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { step: string }) => cb(data)
-      ipcRenderer.on('auth:progress', handler)
-      return () => { ipcRenderer.removeListener('auth:progress', handler) }
-    },
-    onComplete: (cb: (data: AuthSession) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: AuthSession) => cb(data)
-      ipcRenderer.on('auth:complete', handler)
-      return () => { ipcRenderer.removeListener('auth:complete', handler) }
-    },
-    onError: (cb: (data: { code: string; userMessage: string; recoverable: boolean }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { code: string; userMessage: string; recoverable: boolean }) => cb(data)
-      ipcRenderer.on('auth:error', handler)
-      return () => { ipcRenderer.removeListener('auth:error', handler) }
-    }
+    refresh: (): Promise<PremiumSession | null> => ipcRenderer.invoke('auth:refresh')
   },
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
@@ -134,7 +124,18 @@ const api = {
   },
   app: {
     version: (): Promise<string> => ipcRenderer.invoke('app:version'),
-    platform: (): NodeJS.Platform => process.platform
+    platform: (): NodeJS.Platform => process.platform,
+    onWindowError: (callback: (payload: WindowErrorPayload) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: WindowErrorPayload
+      ) => callback(payload)
+      ipcRenderer.on(WINDOW_ERROR, handler)
+      return () => ipcRenderer.removeListener(WINDOW_ERROR, handler)
+    }
+  },
+  libraries: {
+    verifyFiles: (): Promise<LibraryVerifyResult> => ipcRenderer.invoke(LIBRARIES_VERIFY),
   }
 }
 

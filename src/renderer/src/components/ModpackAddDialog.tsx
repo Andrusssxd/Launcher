@@ -8,6 +8,7 @@ interface ModpackAddDialogProps {
 export function ModpackAddDialog({ onClose }: ModpackAddDialogProps): JSX.Element | null {
   const [name, setName] = useState('')
   const [mcVersion, setMcVersion] = useState('')
+  const [javaVersion, setJavaVersion] = useState(21)
   const [mainClass, setMainClass] = useState('net.minecraft.client.main.Main')
   const [zipUrl, setZipUrl] = useState('')
   const [sha256, setSha256] = useState('')
@@ -36,7 +37,7 @@ export function ModpackAddDialog({ onClose }: ModpackAddDialogProps): JSX.Elemen
         version: '1.0.0',
         mcVersion: mcVersion.trim(),
         mainClass: mainClass.trim() || 'net.minecraft.client.main.Main',
-        javaVersion: 21,
+        javaVersion,
         minMemory: 4096,
         assetsDir: 'assets',
         icon: '',
@@ -151,6 +152,31 @@ export function ModpackAddDialog({ onClose }: ModpackAddDialogProps): JSX.Elemen
             onFocus={(e) => { e.currentTarget.style.borderColor = '#2a2a32' }}
             onBlur={(e) => { e.currentTarget.style.borderColor = '#1e1e24' }}
           />
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <label
+            style={{
+              fontSize: 11,
+              color: '#7a7a8a',
+              fontWeight: 600,
+              textTransform: 'uppercase',
+              letterSpacing: '0.5px'
+            }}
+          >
+            Versión de Java
+          </label>
+          <select
+            value={javaVersion}
+            onChange={(e) => setJavaVersion(Number(e.target.value))}
+            style={{ ...inputStyle, cursor: 'pointer' }}
+          >
+            {[8, 11, 16, 17, 21, 25].map((v) => (
+              <option key={v} value={v}>
+                Java {v}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

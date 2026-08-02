@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import type { AppSettings } from '../../../shared/types'
+import type { AppSettings, LibraryVerifyResult } from '../../../shared/types'
 
 export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element {
   const [settings, setSettings] = useState<AppSettings | null>(null)
@@ -12,6 +12,8 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
     vendor: string | null
   } | null>(null)
   const [scanningJava, setScanningJava] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [verifyResult, setVerifyResult] = useState<LibraryVerifyResult | null>(null)
 
   // Cargar configuración
   useEffect(() => {
@@ -94,6 +96,19 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
       setJavaStatus(null)
     } catch {
       // ignore
+    }
+  }, [])
+
+  const handleVerifyFiles = useCallback(async () => {
+    setVerifying(true)
+    setVerifyResult(null)
+    try {
+      const result = await window.api.libraries.verifyFiles()
+      setVerifyResult(result)
+    } catch {
+      setVerifyResult({ verified: 0, redownloaded: 0, failed: 0 })
+    } finally {
+      setVerifying(false)
     }
   }, [])
 
@@ -395,6 +410,73 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): JSX.Element
         >
           Clear Cache
         </button>
+      </div>
+
+      {/* ─── Verify Files ────────────────────────────────────── */}
+      <h3
+        style={{
+          margin: '20px 0 10px',
+          fontSize: 12,
+          fontWeight: 700,
+          color: '#4a4a52',
+          textTransform: 'uppercase',
+          letterSpacing: '0.5px'
+        }}
+      >
+        Archivos
+      </h3>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            onClick={handleVerifyFiles}
+            disabled={verifying}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 4,
+              border: '1px solid #1a5a8c',
+              backgroundColor: '#1a5a8c',
+              color: verifying ? '#8ab4d8' : '#fff',
+              cursor: verifying ? 'not-allowed' : 'pointer',
+              fontSize: 12,
+              fontWeight: 600,
+              transition: 'opacity 0.15s',
+            }}
+            onMouseEnter={(e) => {
+              if (!verifying) e.currentTarget.style.opacity = '0.85'
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.opacity = '1'
+            }}
+          >
+            {verifying ? 'Verificando...' : 'Verificar archivos'}
+          </button>
+        </div>
+
+        {verifyResult && (
+          <div
+            style={{
+              padding: '8px 12px',
+              borderRadius: 4,
+              border: '1px solid #1e1e24',
+              backgroundColor: '#0a0a0c',
+              fontSize: 11,
+            }}
+          >
+            <div style={{ color: '#7a7a8a', fontWeight: 600, marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+              Resultado
+            </div>
+            <div style={{ color: '#7a7a8a', fontSize: 10 }}>
+              {verifyResult.verified} verificados
+              {verifyResult.redownloaded > 0 && (
+                <span style={{ color: '#5a8a5a' }}> &middot; {verifyResult.redownloaded} re-descargados</span>
+              )}
+              {verifyResult.failed > 0 && (
+                <span style={{ color: '#8a4a4a' }}> &middot; {verifyResult.failed} fallidos</span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }}>

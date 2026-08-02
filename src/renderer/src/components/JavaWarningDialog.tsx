@@ -112,53 +112,54 @@ export function JavaWarningDialog({ source, onClose }: JavaWarningDialogProps): 
 
   return (
     <div style={overlayStyle}>
-      <div style={dialogStyle} role="dialog" aria-label="Java warning">
+      <div style={dialogStyle} role="dialog" aria-label="Aviso de Java">
         <h2 style={titleStyle}>
-          {noJava ? 'No Java Installation Found' : 'Java Version Mismatch'}
+          {noJava ? 'No se encontró Java instalado' : 'Versión de Java no compatible'}
         </h2>
 
         {noJava ? (
           <p style={{ fontSize: 13, color: '#7a7a8a', margin: '0 0 12px', lineHeight: 1.5 }}>
-            No Java installation was found on your system. Browse to locate{' '}
-            <code style={{ color: '#e8e8ed', fontSize: 12 }}>java.exe</code> manually.
+            No se encontró ninguna instalación de Java en tu sistema. Usa{' '}
+            "Examinar" para localizar <code style={{ color: '#e8e8ed', fontSize: 12 }}>java.exe</code>{' '}
+            manualmente.
           </p>
         ) : (
           <p style={{ fontSize: 13, color: '#7a7a8a', margin: '0 0 12px', lineHeight: 1.5 }}>
-            The detected Java version does not meet the required version. You can
-            continue anyway or select a different Java executable.
+            La versión de Java detectada no cumple con la versión requerida. Puedes
+            continuar de todos modos o seleccionar otro ejecutable de Java.
           </p>
         )}
 
         <div>
           <div style={detailRowStyle}>
-            <span style={labelStyle}>Required</span>
+            <span style={labelStyle}>Requerida</span>
             <span style={valueStyle}>Java {source.requiredVersion}</span>
           </div>
 
           {source.foundVersion !== null && (
             <div style={detailRowStyle}>
-              <span style={labelStyle}>Found</span>
+              <span style={labelStyle}>Encontrada</span>
               <span style={valueStyle}>Java {source.foundVersion}</span>
             </div>
           )}
 
           {source.vendor && (
             <div style={detailRowStyle}>
-              <span style={labelStyle}>Vendor</span>
+              <span style={labelStyle}>Proveedor</span>
               <span style={valueStyle}>{source.vendor}</span>
             </div>
           )}
 
           {source.detectionSource && source.detectionSource !== 'none' && (
             <div style={detailRowStyle}>
-              <span style={labelStyle}>Source</span>
+              <span style={labelStyle}>Origen</span>
               <span style={valueStyle}>{source.detectionSource}</span>
             </div>
           )}
 
           {source.path && (
             <div style={detailRowStyle}>
-              <span style={labelStyle}>Path</span>
+              <span style={labelStyle}>Ruta</span>
               <span style={valueStyle}>{source.path}</span>
             </div>
           )}
@@ -172,7 +173,7 @@ export function JavaWarningDialog({ source, onClose }: JavaWarningDialogProps): 
               onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.85' }}
               onMouseLeave={(e) => { e.currentTarget.style.opacity = '1' }}
             >
-              Continue Anyway
+              Continuar de todos modos
             </button>
           )}
 
@@ -182,7 +183,7 @@ export function JavaWarningDialog({ source, onClose }: JavaWarningDialogProps): 
             onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.85' }}
             onMouseLeave={(e) => { e.currentTarget.style.opacity = '1' }}
           >
-            Browse...
+            Examinar...
           </button>
 
           <button
@@ -195,7 +196,7 @@ export function JavaWarningDialog({ source, onClose }: JavaWarningDialogProps): 
             onMouseEnter={(e) => { e.currentTarget.style.color = '#e8e8ed' }}
             onMouseLeave={(e) => { e.currentTarget.style.color = '#7a7a8a' }}
           >
-            Cancel
+            Cancelar
           </button>
         </div>
       </div>

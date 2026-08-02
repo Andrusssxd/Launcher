@@ -150,11 +150,15 @@ export function initUpdater(): void {
 
   // Defer the first check slightly so the app can settle
   setTimeout(() => {
-    try {
-      autoUpdater.checkForUpdates()
-    } catch (err) {
-      console.error('[UpdaterService] Initial check failed:', err)
-    }
+    autoUpdater.checkForUpdates().catch((err) => {
+      // Silently ignore "no published versions" — expected before first release
+      const msg = err?.message ?? ''
+      if (msg.includes('No published versions')) {
+        console.log('[UpdaterService] No releases yet — skipping update check')
+      } else {
+        console.error('[UpdaterService] Initial check failed:', err)
+      }
+    })
   }, 5000)
 }
 

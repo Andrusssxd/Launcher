@@ -228,6 +228,20 @@ export async function ensureJava(requiredVersion: number): Promise<string | null
     }
   }
 
+  // 7. Check launcher-managed Java runtimes (downloaded per required version).
+  //    Prefer an exact version match first, then any version >= required.
+  const exactManaged = getManagedJavaPath(requiredVersion)
+  if (exactManaged) return exactManaged
+
+  const managedPaths = listManagedJavaPaths()
+  for (const mp of managedPaths) {
+    const inst = await checkPath(mp)
+    if (inst) {
+      setCachedJavaPath(inst.path)
+      return inst.path
+    }
+  }
+
   return null
 }
 
@@ -486,16 +500,19 @@ interface AdoptiumAsset {
 }
 
 /**
- * Download and install Eclipse Temurin 21 JDK.
+ * Download and install Eclipse Temurin JDK for a specific major version.
  *
- * Queries the Adoptium API for the latest Temurin 21 release,
- * downloads the JDK ZIP, extracts it to the launcher's managed
- * Java directory, and returns the path to java(.exe).
+ * Queries the Adoptium API for the latest Temurin release of the requested
+ * version, downloads the JDK ZIP, extracts it to the launcher's managed Java
+ * directory (`<userData>/java/temurin-<version>`), and returns the path to
+ * java(.exe). An existing install of that version is reused.
  *
+ * @param version - Java major version to install (e.g. 8, 17, 21, 25)
  * @param onProgress - optional callback for download progress (0-100)
  * @returns path to java executable
  */
-export async function downloadAndInstallTemurin21(
+export async function downloadAndInstallTemurin(
+  version: number,
   onProgress?: (pct: number) => void
 ): Promise<string> {
   const isWin = process.platform === 'win32'
@@ -505,7 +522,7 @@ export async function downloadAndInstallTemurin21(
 
   // Managed Java directory
   const javaBaseDir = join(app.getPath('userData'), 'java')
-  const installDir = join(javaBaseDir, 'temurin-21')
+  const installDir = join(javaBaseDir, `temurin-${version}`)
   const expectedJava = join(installDir, 'bin', javaExe)
 
   // Already installed?
@@ -513,12 +530,12 @@ export async function downloadAndInstallTemurin21(
     // Quick version check to ensure it's valid
     try {
       const { stderr } = await execFileAsync(expectedJava, ['-version'], { timeout: 5000, encoding: 'utf8' })
-      if (stderr.includes('21.')) return expectedJava
+      if (stderr.includes(`${version}.`)) return expectedJava
     } catch { /* corrupt — reinstall */ }
   }
 
-  // Query Adoptium API for latest Temurin 21
-  const apiUrl = 'https://api.adoptium.net/v3/assets/latest/21/hotspot'
+  // Query Adoptium API for the latest Temurin release of the requested version
+  const apiUrl = `https://api.adoptium.net/v3/assets/latest/${version}/hotspot`
   const res = await fetch(apiUrl)
   if (!res.ok) throw new Error(`Adoptium API returned HTTP ${res.status}`)
   const assets = (await res.json()) as AdoptiumAsset[]
@@ -531,13 +548,13 @@ export async function downloadAndInstallTemurin21(
       a.binary.image_type === 'jdk' &&
       a.binary.package.name.endsWith('.zip')
   )
-  if (!asset) throw new Error(`No Temurin 21 binary found for ${os}/${arch}`)
+  if (!asset) throw new Error(`No Temurin ${version} binary found for ${os}/${arch}`)
 
   const downloadUrl = asset.binary.package.link
   const totalSize = asset.binary.package.size
 
   // Download
-  const zipPath = join(javaBaseDir, 'temurin-21.zip')
+  const zipPath = join(javaBaseDir, `temurin-${version}.zip`)
   mkdirSync(javaBaseDir, { recursive: true })
 
   const dlRes = await fetch(downloadUrl)
@@ -595,20 +612,48 @@ export async function downloadAndInstallTemurin21(
   await rm(zipPath, { force: true }).catch(() => {})
 
   if (!existsSync(expectedJava)) {
-    throw new Error(`Temurin 21 installed but java not found at ${expectedJava}`)
+    throw new Error(`Temurin ${version} installed but java not found at ${expectedJava}`)
   }
 
   return expectedJava
 }
 
 /**
- * Get the managed Temurin 21 java path, if installed.
+ * Get the managed Java path for a specific version, if installed.
  * Returns null if not installed.
  */
-export function getManagedJavaPath(): string | null {
+export function getManagedJavaPath(version: number): string | null {
   const isWin = process.platform === 'win32'
   const javaExe = isWin ? 'java.exe' : 'java'
   const javaBaseDir = join(app.getPath('userData'), 'java')
-  const expectedJava = join(javaBaseDir, 'temurin-21', 'bin', javaExe)
+  const expectedJava = join(javaBaseDir, `temurin-${version}`, 'bin', javaExe)
   return existsSync(expectedJava) ? expectedJava : null
+}
+
+/**
+ * List all launcher-managed Java executables currently installed.
+ *
+ * Scans the userData/java directory for `bin/java(.exe)` entries and
+ * returns the paths that exist.
+ */
+export function listManagedJavaPaths(): string[] {
+  const javaBaseDir = join(app.getPath('userData'), 'java')
+  if (!existsSync(javaBaseDir)) return []
+
+  const isWin = process.platform === 'win32'
+  const javaExe = isWin ? 'java.exe' : 'java'
+  const results: string[] = []
+
+  try {
+    const entries = readdirSync(javaBaseDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const javaPath = join(javaBaseDir, entry.name, 'bin', javaExe)
+      if (existsSync(javaPath)) results.push(javaPath)
+    }
+  } catch {
+    // Unreadable Java dir — no managed runtimes to report
+  }
+
+  return results
 }

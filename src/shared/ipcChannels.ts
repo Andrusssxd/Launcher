@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  PremiumSession,
   AppSettings,
   AppErrorJson,
   DetectionSource,
@@ -8,13 +9,16 @@ import type {
   JavaWarningDialogResult,
   LaunchConfig,
   LaunchHandle,
+  LaunchLogLine,
   LaunchState,
+  LibraryVerifyResult,
   ModpackEntry,
   ModpackMeta,
   ModpackUpdateInfo,
   ObfuscationProgress,
   PendingModpack,
-  UpdateCheckResponse
+  UpdateCheckResponse,
+  WindowErrorPayload
 } from './types'
 
 /**
@@ -29,12 +33,7 @@ export const AUTH_LOGIN = 'auth:login'
 export const AUTH_LOGOUT = 'auth:logout'
 export const AUTH_REFRESH = 'auth:refresh'
 
-export const AUTH_DEVICE_CODE = 'auth:device-code'
-export const AUTH_POLLING = 'auth:polling'
-export const AUTH_PROGRESS = 'auth:progress'
-export const AUTH_COMPLETE = 'auth:complete'
 export const AUTH_GET_SESSION = 'auth:get-session'
-export const AUTH_ERROR = 'auth:error'
 
 // ─── Launch Channels ───────────────────────────────────
 
@@ -78,6 +77,10 @@ export const MODPACK_UPDATE_BY_CODE = 'modpack:update-by-code'
 export const MODPACK_GET_PENDING = 'modpack:get-pending'
 export const MODPACK_SET_PENDING = 'modpack:set-pending'
 
+// ─── Libraries Channels ─────────────────────────────────
+
+export const LIBRARIES_VERIFY = 'libraries:verify'
+
 // ─── Skin Channels ──────────────────────────────────────
 
 export const SKIN_SELECT_FILE = 'skin:select-file'
@@ -86,6 +89,7 @@ export const SKIN_READ_BASE64 = 'skin:read-base64'
 // ─── App Channels ──────────────────────────────────────
 
 export const APP_VERSION = 'app:version'
+export const WINDOW_ERROR = 'window:error'
 
 // ─── Updater Channels ──────────────────────────────────
 
@@ -136,11 +140,12 @@ export interface Channels {
     [UPDATER_INSTALL]: void
     [SKIN_SELECT_FILE]: void
     [SKIN_READ_BASE64]: string
+    [LIBRARIES_VERIFY]: void
   }
   response: {
     [AUTH_LOGIN]: AuthSession
     [AUTH_LOGOUT]: void
-    [AUTH_REFRESH]: boolean
+    [AUTH_REFRESH]: PremiumSession | null
     [AUTH_GET_SESSION]: AuthSession | null
     [APP_VERSION]: string
     [LAUNCH_PLAY]: LaunchHandle
@@ -170,20 +175,17 @@ export interface Channels {
     [UPDATER_INSTALL]: void
     [SKIN_SELECT_FILE]: string | null
     [SKIN_READ_BASE64]: string
+    [LIBRARIES_VERIFY]: LibraryVerifyResult
   }
   event: {
-    [AUTH_DEVICE_CODE]: { userCode: string; verificationUri: string; expiresIn: number }
-    [AUTH_POLLING]: { status: 'waiting' | 'expired' | 'authenticated' }
-    [AUTH_PROGRESS]: { step: 'xbl' | 'xsts' | 'mc' | 'profile' }
-    [AUTH_COMPLETE]: AuthSession
-    [AUTH_ERROR]: AppErrorJson
     [LAUNCH_STATUS]: LaunchState
-    [LAUNCH_LOG]: { line: string; level: 'stdout' | 'stderr' }
+    [LAUNCH_LOG]: LaunchLogLine
     [LAUNCH_ERROR]: AppErrorJson
     [JAVA_DOWNLOAD_PROGRESS]: DownloadProgress
     [JAVA_SHOW_WARNING]: JavaWarningDialogResult['source']
     [MODPACK_PROGRESS]: ObfuscationProgress
     [UPDATER_PROGRESS]: DownloadProgress
     [UPDATER_READY]: { version: string }
+    [WINDOW_ERROR]: WindowErrorPayload
   }
 }

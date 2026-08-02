@@ -19,6 +19,7 @@
   },
   "include": [
     "src/main/**/*.ts",
+    "src/main/**/*.json",
     "src/preload/**/*.ts",
     "src/shared/**/*.ts"
   ]

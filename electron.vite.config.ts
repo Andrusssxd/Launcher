@@ -6,7 +6,10 @@ export default defineConfig({
   main: {
     plugins: [
       externalizeDepsPlugin({
-        exclude: ['uuid', 'zod']
+        // ESM-only packages must be bundled to CJS for the main process.
+        // skinview3d is renderer-only today, but listing it here documents
+        // the ESM-only constraint (same reason as uuid/zod/msmc).
+        exclude: ['uuid', 'zod', 'msmc', 'skinview3d']
       }),
       obfuscatorPlugin()
     ]

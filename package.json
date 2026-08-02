@@ -9,7 +9,9 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "dist": "node -r dotenv/config ./node_modules/electron-builder/cli.js --win",
+    "dist:publish": "node -r dotenv/config ./node_modules/electron-builder/cli.js --win --publish always",
     "predist": "node scripts/patch-electron-builder.js",
+    "build:pack": "node scripts/build-pack.mjs",
     "postinstall": "electron-builder install-app-deps",
     "lint": "eslint . --ext .ts,.tsx",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
@@ -28,13 +30,60 @@
     "discord-rpc": "^4.0.1",
     "electron-updater": "^6.8.9",
     "koffi": "^3.1.1",
+    "msmc": "^5.0.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "sharp": "^0.35.3",
+    "skinview3d": "^3.4.2",
     "tree-kill": "^1.2.2",
     "uuid": "^14.0.1",
     "zod": "^4.4.3",
     "zustand": "^5.0.14"
+  },
+  "build": {
+    "appId": "com.optolauncher.app",
+    "productName": "OptoLauncher",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "!out/main/**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "build/",
+        "to": "build/",
+        "filter": ["**/*", "!.gitkeep"]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "OptoLauncher",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Andrusssxd",
+      "repo": "Launcher",
+      "releaseType": "release"
+    }
   },
   "devDependencies": {
     "@electron-toolkit/utils": "^3.0.0",

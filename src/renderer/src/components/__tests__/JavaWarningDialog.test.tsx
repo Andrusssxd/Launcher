@@ -38,8 +38,8 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    expect(screen.getByText('Java Version Mismatch')).toBeTruthy()
-    expect(screen.getByText(/Required/)).toBeTruthy()
+    expect(screen.getByText('Versión de Java no compatible')).toBeTruthy()
+    expect(screen.getByText(/Requerida/)).toBeTruthy()
     expect(screen.getByText(/Java 21/)).toBeTruthy()
     expect(screen.getByText(/Java 17/)).toBeTruthy()
     expect(screen.getByText(/Eclipse Adoptium/)).toBeTruthy()
@@ -47,7 +47,7 @@ describe('JavaWarningDialog (task 5.6)', () => {
     expect(screen.getByText(/C:\\Java\\jdk-17\\bin\\java.exe/)).toBeTruthy()
   })
 
-  it('shows "Continue Anyway" button (task 5.3)', () => {
+  it('shows "Continuar de todos modos" button (task 5.3)', () => {
     render(
       <JavaWarningDialog
         source={defaultSource}
@@ -55,10 +55,10 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    expect(screen.getByText('Continue Anyway')).toBeTruthy()
+    expect(screen.getByText('Continuar de todos modos')).toBeTruthy()
   })
 
-  it('shows "Browse..." button (task 5.6)', () => {
+  it('shows "Examinar..." button (task 5.6)', () => {
     render(
       <JavaWarningDialog
         source={defaultSource}
@@ -66,10 +66,10 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    expect(screen.getByText('Browse...')).toBeTruthy()
+    expect(screen.getByText('Examinar...')).toBeTruthy()
   })
 
-  it('shows "Cancel" button (task 5.4)', () => {
+  it('shows "Cancelar" button (task 5.4)', () => {
     render(
       <JavaWarningDialog
         source={defaultSource}
@@ -77,10 +77,10 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    expect(screen.getByText('Cancel')).toBeTruthy()
+    expect(screen.getByText('Cancelar')).toBeTruthy()
   })
 
-  it('calls onClose with continue action when "Continue Anyway" is clicked', () => {
+  it('calls onClose with continue action when "Continuar de todos modos" is clicked', () => {
     const onClose = vi.fn()
     render(
       <JavaWarningDialog
@@ -89,13 +89,13 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    fireEvent.click(screen.getByText('Continue Anyway'))
+    fireEvent.click(screen.getByText('Continuar de todos modos'))
     expect(onClose).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'continue' })
     )
   })
 
-  it('calls onClose with cancel action when "Cancel" is clicked', () => {
+  it('calls onClose with cancel action when "Cancelar" is clicked', () => {
     const onClose = vi.fn()
     render(
       <JavaWarningDialog
@@ -104,13 +104,13 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Cancelar'))
     expect(onClose).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'cancel' })
     )
   })
 
-  it('calls selectJavaPath when "Browse..." is clicked', async () => {
+  it('calls selectJavaPath when "Examinar..." is clicked', async () => {
     const selectJavaPath = vi.fn().mockResolvedValue('C:\\custom\\java.exe')
     ;(window as any).api.java.selectJavaPath = selectJavaPath
 
@@ -121,7 +121,7 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    fireEvent.click(screen.getByText('Browse...'))
+    fireEvent.click(screen.getByText('Examinar...'))
     expect(selectJavaPath).toHaveBeenCalled()
   })
 
@@ -137,7 +137,7 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    fireEvent.click(screen.getByText('Browse...'))
+    fireEvent.click(screen.getByText('Examinar...'))
 
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledWith(
@@ -165,13 +165,13 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    expect(screen.getByText('No Java Installation Found')).toBeTruthy()
+    expect(screen.getByText('No se encontró Java instalado')).toBeTruthy()
     expect(screen.queryByText(/Eclipse Adoptium/)).toBeNull()
-    expect(screen.getByText(/Required/)).toBeTruthy()
+    expect(screen.getByText(/Requerida/)).toBeTruthy()
     expect(screen.getByText(/Java 21/)).toBeTruthy()
   })
 
-  it('does NOT show "Continue Anyway" when no Java found', () => {
+  it('does NOT show "Continuar de todos modos" when no Java found', () => {
     const noJavaSource: JavaWarningDialogResult['source'] = {
       requiredVersion: 21,
       foundVersion: null,
@@ -187,6 +187,6 @@ describe('JavaWarningDialog (task 5.6)', () => {
       />
     )
 
-    expect(screen.queryByText('Continue Anyway')).toBeNull()
+    expect(screen.queryByText('Continuar de todos modos')).toBeNull()
   })
 })

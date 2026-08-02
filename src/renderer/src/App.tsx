@@ -4,13 +4,16 @@ import { ModpackGrid } from './components/ModpackGrid'
 import { ModpackDetail } from './components/ModpackDetail'
 import { ModpackAddDialog } from './components/ModpackAddDialog'
 import { ModpackCodeDialog } from './components/ModpackCodeDialog'
+import { JavaWarningDialog } from './components/JavaWarningDialog'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkinSelector } from './components/SkinSelector'
-import { ToastContainer } from './components/ToastContainer'
+import { GameConsole } from './components/GameConsole'
+import { ToastContainer, showToast } from './components/ToastContainer'
 import { UpdateNotification } from './components/UpdateNotification'
 import { useModpackStore } from './store/modpackStore'
+import { useLaunchStore } from './store/launchStore'
 import { useIpcEvent } from './hooks/useIpcEvent'
-import type { AuthSession, AppSettings, ModpackMeta, LaunchState, ObfuscationProgress, PendingModpack } from '../../shared/types'
+import type { AuthSession, AppSettings, ModpackMeta, LaunchState, LaunchLogLine, ObfuscationProgress, PendingModpack, JavaWarningDialogResult, WindowErrorPayload } from '../../shared/types'
 
 import './styles.css'
 
@@ -83,7 +86,9 @@ function Sidebar({
   onSkin,
   onLogout,
   onAddByCode,
-  isPremium
+  isPremium,
+  session,
+  modpackIcons
 }: {
   modpackIds: string[]
   activeModpackId: string | null
@@ -95,6 +100,8 @@ function Sidebar({
   onLogout: () => void
   onAddByCode: () => void
   isPremium: boolean
+  session: AuthSession | null
+  modpackIcons: Record<string, string | undefined>
 }): JSX.Element {
   return (
     <nav className="sidebar">
@@ -122,34 +129,40 @@ function Sidebar({
           <div style={{ width: 20, height: 1, backgroundColor: '#1e1e24', margin: '4px 0' }} />
         )}
 
-        {/* Modpack circular icons */}
-        {modpackIds.map((id) => (
-          <div key={id} className="sidebar-icon-wrapper">
-            <button
-              className={`sidebar-icon ${activeModpackId === id ? 'active' : ''}`}
-              onClick={() => onSelectModpack(id)}
-              title={id}
-            >
-              <img
-                src="extremo.png"
-                alt={id}
-                style={{
-                  width: 20,
-                  height: 20,
-                  borderRadius: 4,
-                  objectFit: 'cover'
-                }}
-              />
-            </button>
-            <span className="sidebar-icon-tooltip">{id}</span>
-          </div>
-        ))}
+        {/* Modpack circular icons — real instance icon (installed + pending), fallback a extremo.png */}
+        {modpackIds.map((id) => {
+          const icon = modpackIcons[id]
+          return (
+            <div key={id} className="sidebar-icon-wrapper">
+              <button
+                className={`sidebar-icon ${activeModpackId === id ? 'active' : ''}`}
+                onClick={() => onSelectModpack(id)}
+                title={id}
+              >
+                <img
+                  src={icon || 'extremo.png'}
+                  alt={id}
+                  onError={(e) => {
+                    e.currentTarget.src = 'extremo.png'
+                  }}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 4,
+                    objectFit: 'cover'
+                  }}
+                />
+              </button>
+              <span className="sidebar-icon-tooltip">{id}</span>
+            </div>
+          )
+        })}
       </div>
 
       {/* Bottom section */}
       <div className="sidebar-bottom">
-        {!isPremium && (
-          <div className="sidebar-icon-wrapper">
+        <div className="sidebar-icon-wrapper">
+          {!isPremium ? (
             <button
               className="sidebar-icon"
               onClick={onSkin}
@@ -157,9 +170,34 @@ function Sidebar({
             >
               {SkinIcon}
             </button>
-            <span className="sidebar-icon-tooltip">Selector de Skin</span>
-          </div>
-        )}
+          ) : session?.skinHeadUrl ? (
+            <button
+              className="sidebar-icon"
+              onClick={onSkin}
+              title={session.username}
+            >
+              <img
+                src={session.skinHeadUrl}
+                alt="Skin"
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: '50%',
+                  objectFit: 'cover'
+                }}
+              />
+            </button>
+          ) : (
+            <button
+              className="sidebar-icon"
+              onClick={onSkin}
+              title="Selector de Skin"
+            >
+              {SkinIcon}
+            </button>
+          )}
+          <span className="sidebar-icon-tooltip">{session?.username ?? 'Selector de Skin'}</span>
+        </div>
 
         <div className="sidebar-icon-wrapper">
           <button
@@ -212,11 +250,18 @@ function App(): JSX.Element {
   const [showSkinSelector, setShowSkinSelector] = useState(false)
   const [pendingModpacks, setPendingModpacks] = useState<PendingModpack[]>([])
   const [selectedModpackId, setSelectedModpackId] = useState<string | null>(null)
+  const [javaWarning, setJavaWarning] = useState<JavaWarningDialogResult['source'] | null>(null)
+  const [gameConsoleVisible, setGameConsoleVisible] = useState(false)
   const activeLaunchRef = useRef<string | null>(null)
   const installingRef = useRef<string | null>(null)
+  // Monotonic launch sequence token — incremented on every launch attempt so
+  // terminal status events from a superseded attempt can be ignored.
+  const launchSeqRef = useRef(0)
+  const launchSeqByIdRef = useRef<Record<string, number>>({})
 
   const { modpacks, launchStatus, refresh, setLaunchStatus, removeLaunchStatus } =
     useModpackStore()
+  const launchLogLines = useLaunchStore((s) => s.logLines)
 
   // Check for existing session + load settings + load modpacks on mount
   useEffect(() => {
@@ -256,11 +301,11 @@ function App(): JSX.Element {
   useEffect(() => {
     const unsub = window.api.modpack.onProgress(
       (progress: ObfuscationProgress) => {
-        // During install, use the installingRef; during launch, LAUNCH_STATUS handles it
-        const installId = installingRef.current
-        if (installId) {
-          setLaunchStatus(installId, { state: progress.layer, progress })
-        }
+        // Re-attach after a renderer reload: progress now carries the modpack id.
+        const installId = progress.modpackId ?? installingRef.current
+        if (!installId) return
+        installingRef.current = installId
+        setLaunchStatus(installId, { state: progress.layer, progress })
       }
     )
     return unsub
@@ -272,15 +317,25 @@ function App(): JSX.Element {
     (state: LaunchState) => {
       const id = activeLaunchRef.current
       if (!id) return
+      // Guard: ignore terminal events that belong to a superseded launch
+      // attempt (e.g. a stale 'idle' from an earlier failed launch).
+      const isTerminal = state.status === 'idle' || state.status === 'error'
+      if (isTerminal && launchSeqByIdRef.current[id] !== launchSeqRef.current) return
       if (state.status === 'idle') {
         setLaunchStatus(id, { state: 'idle' })
         activeLaunchRef.current = null
+        setGameConsoleVisible(false)
       } else if (state.status === 'playing') {
         setLaunchStatus(id, { state: 'playing' })
+        setGameConsoleVisible(true)
       } else if (state.status === 'error') {
         setLaunchStatus(id, { state: 'error' })
+        activeLaunchRef.current = null
+        setGameConsoleVisible(false)
       } else if (state.status === 'preparing_modpack') {
         setLaunchStatus(id, { state: 'preparing_modpack' })
+      } else if (state.status === 'checking_java') {
+        setLaunchStatus(id, { state: 'checking_java' })
       } else if (state.status === 'obfuscating') {
         setLaunchStatus(id, { state: 'obfuscating', progress: state.progress })
       } else if (state.status === 'launching') {
@@ -292,12 +347,49 @@ function App(): JSX.Element {
     [setLaunchStatus]
   )
 
+  // Subscribe to Minecraft stdout/stderr log lines (D7) — feeds launchStore's
+  // 500-line buffer consumed by LogConsole/GameConsole.
+  useIpcEvent(
+    (cb) => window.api.modpack.onLog(cb),
+    (line: LaunchLogLine) => {
+      useLaunchStore.getState().addLogLine({ ...line, timestamp: Date.now() })
+    },
+    []
+  )
+
+  // Subscribe to Java warning requests from the main process
+  useIpcEvent(
+    (cb) => window.api.java.onShowWarning(cb),
+    (source: JavaWarningDialogResult['source']) => {
+      setJavaWarning(source)
+    },
+    []
+  )
+
+  // Subscribe to window lifecycle errors (load failure / renderer crash)
+  useIpcEvent(
+    (cb) => window.api.app.onWindowError(cb),
+    (payload: WindowErrorPayload) => {
+      showToast({ message: payload.message, type: 'error' })
+    },
+    []
+  )
+
   const isCreator = settings ? session?.username === settings.creatorUsername : false
 
   const modpackIds = useMemo(() => {
     const installedIds = modpacks.map((m) => m.meta.id)
     const pendingIds = pendingModpacks.map((m) => m.meta.id)
     return [...installedIds, ...pendingIds.filter((id) => !installedIds.includes(id))]
+  }, [modpacks, pendingModpacks])
+
+  // Instance icons for the sidebar: installed modpacks first, then pending
+  // (code-added) modpacks so a not-yet-installed instance still shows its icon.
+  const modpackIcons = useMemo(() => {
+    const icons: Record<string, string | undefined> = {}
+    for (const m of modpacks) icons[m.meta.id] = m.meta.icon
+    for (const p of pendingModpacks) icons[p.meta.id] = p.meta.icon
+    return icons
   }, [modpacks, pendingModpacks])
 
   const selectedEntry = useMemo(() => {
@@ -345,8 +437,11 @@ function App(): JSX.Element {
   }, [refresh])
 
   const handlePlay = useCallback(async (id: string) => {
+    const seq = ++launchSeqRef.current
+    launchSeqByIdRef.current[id] = seq
     activeLaunchRef.current = id
     setLaunchStatus(id, { state: 'preparing' })
+    setGameConsoleVisible(false)
     try {
       const s = await window.api.settings.get()
       await window.api.modpack.launch({
@@ -357,14 +452,20 @@ function App(): JSX.Element {
         useRamDisk: s.useRamDisk
       })
     } catch (err: unknown) {
+      // A newer launch attempt superseded this one — don't clobber its state.
+      if (launchSeqByIdRef.current[id] !== launchSeqRef.current) return
       const message = err instanceof Error ? err.message : 'Launch failed'
-      setLaunchStatus(id, { state: 'error', progress: undefined })
+      const canceled = message.includes('LAUNCH_CANCELED') || message.toLowerCase().includes('cancel')
+      setLaunchStatus(id, canceled ? { state: 'idle' } : { state: 'error', progress: undefined })
+      setGameConsoleVisible(false)
       console.error('Launch error:', message)
+      activeLaunchRef.current = null
     }
   }, [setLaunchStatus])
 
   const handleInstall = useCallback(
     async (id: string) => {
+      if (installingRef.current) return
       installingRef.current = id
       setLaunchStatus(id, { state: 'download', progress: { layer: 'download', progress: 0, message: 'Iniciando instalación...' } })
       try {
@@ -398,6 +499,7 @@ function App(): JSX.Element {
 
   const handleUpdate = useCallback(
     async (id: string) => {
+      if (installingRef.current) return
       try {
         const update = useModpackStore.getState().availableUpdates[id]
         if (!update) return
@@ -492,7 +594,13 @@ function App(): JSX.Element {
 
   const handleStopGame = useCallback(() => {
     window.api.modpack.cancel()
+    setGameConsoleVisible(false)
     // activeLaunchRef se limpia cuando llega el evento LAUNCH_STATUS con status='idle'
+  }, [])
+
+  const handleJavaWarningResponse = useCallback((result: JavaWarningDialogResult) => {
+    setJavaWarning(null)
+    window.api.java.respondWarning(result).catch(() => {})
   }, [])
 
   return (
@@ -517,6 +625,8 @@ function App(): JSX.Element {
           onLogout={handleLogout}
           onAddByCode={() => setShowCodeDialog(true)}
           isPremium={session?.provider === 'microsoft'}
+          session={session}
+          modpackIcons={modpackIcons}
         />
       )}
 
@@ -595,6 +705,21 @@ function App(): JSX.Element {
           settings={settings}
           onSave={handleSkinSave}
           onClose={() => setShowSkinSelector(false)}
+        />
+      )}
+
+      {/* ─── Java Warning Dialog ────────────────────────────── */}
+      {javaWarning && (
+        <JavaWarningDialog source={javaWarning} onClose={handleJavaWarningResponse} />
+      )}
+
+      {/* ─── Game Console overlay (visible while playing, D7) ── */}
+      {gameConsoleVisible && (
+        <GameConsole
+          logs={launchLogLines.map((l) => l.line)}
+          onStop={handleStopGame}
+          onClose={() => setGameConsoleVisible(false)}
+          visible={gameConsoleVisible}
         />
       )}
 

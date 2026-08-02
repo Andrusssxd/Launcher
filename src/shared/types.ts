@@ -5,7 +5,7 @@ export type AuthProvider = 'microsoft' | 'offline'
 export interface SkinData {
   url: string
   model: 'default' | 'slim'
-  source: 'mojang' | 'elyby'
+  source: 'mojang' | 'local'
 }
 
 export interface PremiumSession {
@@ -16,6 +16,7 @@ export interface PremiumSession {
   refreshToken: string
   expiresAt: number
   skin: SkinData | null
+  skinHeadUrl: string
 }
 
 export interface OfflineSession {
@@ -25,6 +26,8 @@ export interface OfflineSession {
   accessToken: string
   expiresAt: number
   skin: SkinData | null
+  /** Offline accounts have no real skin; present only for UI type symmetry with PremiumSession. */
+  skinHeadUrl?: string
 }
 
 export type AuthSession = PremiumSession | OfflineSession
@@ -51,10 +54,22 @@ export interface ModpackMeta {
   minMemory: number
   assetsDir: string
   icon: string
+  /** Optional banner image URL shown on the card header. Falls back to a local banner.jpg. */
+  banner?: string
   description: string
   fileSize: number
   sha256: string
   zipName?: string
+  /**
+   * Pack format version. `undefined`/`1` = legacy (bundled libraries/ +
+   * hand-assembled assets). `2` = v2: only creative content, the launcher
+   * resolves libraries/assets into a version-scoped cache at install time.
+   */
+  formatVersion?: number
+  /** Loader name, e.g. 'fabric'. */
+  loader?: string
+  /** Optional loader version, e.g. '0.16.10'. When set the loader jar is fetched at install. */
+  loaderVersion?: string
 }
 
 export type ModpackStatus =
@@ -92,7 +107,29 @@ export interface ObfuscationProgress {
   layer: 'download' | 'decrypt' | 'hash' | 'extract' | 'ramdisk' | 'launch' | 'cleanup'
   progress: number
   message: string
+  /** Additive (D5) — populated by the monotonic launch pipeline emitter. */
+  total?: number
+  completed?: number
+  stage?: LaunchProgressStage
+  /** Populated by install/update progress events so a reloaded renderer can re-attach to the install. */
+  modpackId?: string
 }
+
+/**
+ * Monotonic launch pipeline stages (D3).
+ * Each stage carries a floor percentage in `LAUNCH_STAGE_MIN` so progress
+ * can only move forward across the whole launch.
+ */
+export type LaunchProgressStage =
+  | 'preparing_modpack'
+  | 'manifest'
+  | 'asset_index'
+  | 'asset_objects'
+  | 'assets_verify'
+  | 'libraries'
+  | 'classpath'
+  | 'natives'
+  | 'spawn'
 
 // ─── Launch ────────────────────────────────────────────
 
@@ -113,12 +150,25 @@ export interface LaunchHandle {
 
 export type LaunchState =
   | { status: 'idle' }
+  | { status: 'preparing' }
   | { status: 'preparing_modpack' }
+  | { status: 'checking_java' }
+  | { status: 'building_classpath' }
+  | { status: 'downloading_version' }
+  | { status: 'downloading_assets' }
+  | { status: 'installing_libraries' }
+  | { status: 'downloading_java' }
   | { status: 'obfuscating'; progress: ObfuscationProgress }
   | { status: 'launching' }
   | { status: 'playing'; pid: number }
   | { status: 'cleanup' }
   | { status: 'error'; error: AppErrorJson }
+
+/** One line of Minecraft launcher/game output streamed over LAUNCH_LOG (D5). */
+export interface LaunchLogLine {
+  line: string
+  level: 'stdout' | 'stderr'
+}
 
 // ─── Version (kept as legacy types for LaunchPipeline compatibility) ──
 
@@ -255,8 +305,17 @@ export interface AppSettings {
   creatorUsername: string
   skinPath: string | null
   skinModel: 'wide' | 'slim'
+  /** Optional local cape PNG shared with other clients via CustomSkinLoader. */
+  capePath: string | null
   githubRepoOwner: string
   githubRepoName: string
+}
+
+// ─── Window ─────────────────────────────────────────────
+
+export interface WindowErrorPayload {
+  code: string
+  message: string
 }
 
 // ─── Serialisable AppError (IPC-safe) ──────────────────
@@ -266,4 +325,12 @@ export interface AppErrorJson {
   userMessage: string
   recoverable: boolean
   details?: Record<string, unknown>
+}
+
+// ─── Library Verification ───────────────────────────────
+
+export interface LibraryVerifyResult {
+  verified: number
+  redownloaded: number
+  failed: number
 }

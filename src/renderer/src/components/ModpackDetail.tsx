@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef } from 'react'
-import type { ModpackEntry, ObfuscationProgress } from '../../../shared/types'
+import type { ModpackEntry, ModpackMeta, ObfuscationProgress } from '../../../shared/types'
 
 interface ModpackDetailProps {
   entry: ModpackEntry
@@ -9,7 +9,7 @@ interface ModpackDetailProps {
   onInstall: (id: string) => void
   onDelete: (id: string) => void
   onUpdate: (id: string) => void
-  onSaveManifest?: (id: string, updates: Partial<typeof entry.meta>) => void
+  onSaveManifest?: (id: string, updates: Partial<ModpackMeta>) => void
   launchState?: string
   launchProgress?: ObfuscationProgress
 }
@@ -65,7 +65,12 @@ export function ModpackDetail({
   const isInstalled = isReady || status === 'error'
   const isBusy =
     status === 'downloading' || status === 'decrypting' || status === 'extracting' || installing
-  const isLaunching = launchState === 'preparing' || launchState === 'preparing_modpack' || launchState === 'launching' || launchState === 'obfuscating'
+  const isLaunching =
+    launchState === 'preparing' ||
+    launchState === 'preparing_modpack' ||
+    launchState === 'checking_java' ||
+    launchState === 'launching' ||
+    launchState === 'obfuscating'
   const isRunning = launchState === 'playing'
   const needsUpdate =
     isReady && entry.installedVersion !== null && entry.installedVersion !== meta.version
@@ -313,7 +318,7 @@ export function ModpackDetail({
                 }}
               >
                 {updateIcon}
-                {isBusy ? 'TRABAJANDO...' : 'ACTUALIZAR'}
+                {isBusy ? 'ACTUALIZANDO...' : 'ACTUALIZAR'}
               </button>
             )}
 
@@ -434,15 +439,14 @@ export function ModpackDetail({
                 className="status-badge"
                 style={{
                   color: sc.color,
-                  backgroundColor: sc.bg,
-                  border: `1px solid ${status === 'error' ? '#5a2020' : 'transparent'}`
+                  backgroundColor: sc.bg
                 }}
               >
                 <span
                   className={`status-dot ${isBusy ? 'pulse' : ''}`}
                   style={{ backgroundColor: sc.color }}
                 />
-                {status === 'error' && error ? error : sc.label}
+                {sc.label}
               </div>
             )}
           </div>
@@ -619,6 +623,9 @@ export function ModpackDetail({
             )}
           </div>
         )}
+
+        {/* Launch log console — removed: the in-detail console looked broken
+            during installs and was replaced by the game console overlay. */}
 
         {/* Error */}
         {status === 'error' && error && (

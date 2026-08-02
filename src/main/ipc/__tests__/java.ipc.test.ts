@@ -46,7 +46,7 @@ describe('Java IPC Handlers (Phase 4/5)', () => {
     registeredHandlers = new Map()
 
     mockedIpcMain.handle.mockImplementation(
-      (channel: string, handler: (...args: unknown[]) => unknown) => {
+      (channel: string, handler: (...args: any[]) => any) => {
         registeredHandlers.set(channel, handler)
         return mockedIpcMain as any
       }

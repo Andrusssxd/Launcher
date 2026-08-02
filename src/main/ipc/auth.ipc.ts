@@ -1,8 +1,8 @@
 import { ipcMain } from 'electron'
 import { AUTH_LOGIN, AUTH_LOGOUT, AUTH_REFRESH, AUTH_GET_SESSION } from '../../shared/ipcChannels'
+import type { PremiumSession } from '../../shared/types'
 import {
   startMicrosoftLogin,
-  cancelMicrosoftLogin,
   logout,
   refreshMicrosoftToken,
   getSession,
@@ -25,29 +25,23 @@ export function registerAuthIpc(): void {
         return session
       }
 
-      // Microsoft OAuth — async, emits events for device code, progress, complete, error
-      // Return null so the renderer knows to wait for events
-      startMicrosoftLogin().catch(console.error)
-      return null
+      // Microsoft OAuth via MSMC — synchronous invoke, returns session directly
+      const session = await startMicrosoftLogin()
+      return session
     }
   )
-
-  ipcMain.handle('auth:cancel', (): void => {
-    cancelMicrosoftLogin()
-  })
 
   ipcMain.handle(AUTH_LOGOUT, (): void => {
     logout()
   })
 
-  ipcMain.handle(AUTH_REFRESH, async (): Promise<boolean> => {
+  ipcMain.handle(AUTH_REFRESH, async (): Promise<PremiumSession | null> => {
     return refreshMicrosoftToken()
   })
 
   ipcMain.handle(AUTH_GET_SESSION, async (): Promise<AuthSession | null> => {
     let session = getSession()
     if (!session) {
-      // No in-memory session — try to restore from stored refresh token
       await initializeAuth()
       session = getSession()
     }

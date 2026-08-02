@@ -7,6 +7,7 @@ import { registerLaunchIpc } from './launch.ipc'
 import { registerUpdaterIpc } from './updater.ipc'
 import { registerModpackIpc } from './modpack.ipc'
 import { registerSkinIpc } from './skin.ipc'
+import { registerLibrariesIpc } from './libraries.ipc'
 
 /**
  * Register all IPC handlers.
@@ -24,4 +25,5 @@ export function registerAllIpcHandlers(): void {
   registerUpdaterIpc()
   registerModpackIpc()
   registerSkinIpc()
+  registerLibrariesIpc()
 }

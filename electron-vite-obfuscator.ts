@@ -66,7 +66,7 @@ export function obfuscatorPlugin(): {
             renameGlobals: false,
             selfDefending: false,
             simplify: true,
-            splitStrings: true,
+            splitStrings: false,
             splitStringsChunkLength: 10,
             stringArray: true,
             stringArrayCallsTransform: true,
@@ -80,7 +80,7 @@ export function obfuscatorPlugin(): {
             stringArrayWrappersParametersMaxCount: 2,
             stringArrayWrappersType: 'function',
             stringArrayThreshold: 0.5,
-            transformObjectKeys: true,
+            transformObjectKeys: false,
             unicodeEscapeSequence: false
           })
 
