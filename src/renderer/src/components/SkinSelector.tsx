@@ -8,12 +8,26 @@ interface SkinSelectorProps {
 }
 
 const SCALE = 3
+const PREVIEW_3D_SIZE = 96
+
+/**
+ * Minimal structural handle on the skinview3d SkinViewer instance used by the
+ * 3D preview. Cape visibility in skinview3d v3 is controlled via
+ * `playerObject.backEquipment` ('cape' | 'elytra' | null) — the 2.x
+ * `playerObject.cape.visible` API no longer exists. Verified 2026-08 against
+ * bs-community/skinview3d docs via context7.
+ */
+interface SkinViewerHandle {
+  playerObject: { backEquipment: string | null }
+  autoRotate: boolean
+  dispose: () => void
+}
 
 /** Draw a Minecraft skin as a 2D front-facing character on a canvas. */
 function drawSkinCharacter(ctx: CanvasRenderingContext2D, img: HTMLImageElement): void {
   const s = SCALE
-  const cw = 16 * s   // 48
-  const ch = 32 * s   // 96
+  const cw = 16 * s // 48
+  const ch = 32 * s // 96
   ctx.clearRect(0, 0, cw, ch)
   ctx.imageSmoothingEnabled = false
 
@@ -31,7 +45,7 @@ function drawSkinCharacter(ctx: CanvasRenderingContext2D, img: HTMLImageElement)
   // LLeg:   (20,  48,  4,  12)  left below body (overlay layer)
   // RLeg:   (4,   20,  4,  12)  right below body
 
-  const cx = cw / 2           // center x = 40
+  const cx = cw / 2 // center x = 40
 
   // Head (base layer)
   part(8, 8, 8, 8, cx - 4 * s, 0)
@@ -49,8 +63,8 @@ function drawSkinCharacter(ctx: CanvasRenderingContext2D, img: HTMLImageElement)
   // to 0 and won't draw, so we fall back to mirroring the right arm.
   // We detect by checking if img.naturalHeight === 32 (old) or 64 (new).
   if (img.naturalHeight >= 64) {
-    part(36, 48, 4, 12, cx - 8 * s, 8 * s)  // LArm from overlay
-    part(20, 48, 4, 12, cx - 4 * s, 20 * s)  // LLeg from overlay
+    part(36, 48, 4, 12, cx - 8 * s, 8 * s) // LArm from overlay
+    part(20, 48, 4, 12, cx - 4 * s, 20 * s) // LLeg from overlay
   } else {
     // Mirror right arm for left arm (flip horizontally)
     ctx.save()
@@ -77,9 +91,21 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
   const [skinPath, setSkinPath] = useState<string | null>(settings.skinPath)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [skinModel, setSkinModel] = useState<'wide' | 'slim'>(settings.skinModel)
+  const [capePath, setCapePath] = useState<string | null>(settings.capePath)
+  const [capeUrl, setCapeUrl] = useState<string | null>(null)
+  const [showCape, setShowCape] = useState<boolean>(!!settings.capePath)
   const [saving, setSaving] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const preview3dRef = useRef<HTMLCanvasElement>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
+  const viewerRef = useRef<SkinViewerHandle | null>(null)
+  const showCapeRef = useRef<boolean>(showCape)
+
+  // Keep the live toggle state readable inside the 3D effect without
+  // re-creating the viewer on every toggle (re-creation would reset rotation).
+  useEffect(() => {
+    showCapeRef.current = showCape
+  }, [showCape])
 
   // Render character onto canvas whenever previewUrl changes
   useEffect(() => {
@@ -96,9 +122,54 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
   // Load initial preview if skinPath exists
   useEffect(() => {
     if (settings.skinPath) {
-      window.api.skin.readBase64(settings.skinPath).then(setPreviewUrl).catch(() => setPreviewUrl(null))
+      window.api.skin
+        .readBase64(settings.skinPath)
+        .then(setPreviewUrl)
+        .catch(() => setPreviewUrl(null))
     }
   }, [settings.skinPath])
+
+  // Load initial cape preview if capePath exists
+  useEffect(() => {
+    if (settings.capePath) {
+      window.api.skin
+        .readBase64(settings.capePath)
+        .then(setCapeUrl)
+        .catch(() => setCapeUrl(null))
+    }
+  }, [settings.capePath])
+
+  // 3D rotating preview via skinview3d (dynamic import keeps it out of the
+  // initial bundle). The cape is passed through the constructor option and the
+  // toggle mutates playerObject.backEquipment on the live viewer.
+  useEffect(() => {
+    if (!previewUrl) return
+    let cancelled = false
+    let viewer: SkinViewerHandle | null = null
+
+    ;(async () => {
+      const skinview3d = await import('skinview3d')
+      if (cancelled || !preview3dRef.current) return
+      viewer = new skinview3d.SkinViewer({
+        canvas: preview3dRef.current,
+        width: PREVIEW_3D_SIZE,
+        height: PREVIEW_3D_SIZE,
+        skin: previewUrl,
+        ...(capeUrl ? { cape: capeUrl } : {})
+      })
+      viewer.autoRotate = true
+      // Cape visibility lives on playerObject.backEquipment in v3
+      // ('cape' | 'elytra' | null); the 2.x playerObject.cape.visible is gone.
+      viewer.playerObject.backEquipment = capeUrl && showCapeRef.current ? 'cape' : null
+      viewerRef.current = viewer
+    })()
+
+    return () => {
+      cancelled = true
+      viewer?.dispose()
+      viewerRef.current = null
+    }
+  }, [previewUrl, capeUrl])
 
   const handleSelectFile = async () => {
     const path = await window.api.skin.selectFile()
@@ -113,10 +184,35 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
     }
   }
 
+  const handleSelectCape = async () => {
+    const path = await window.api.skin.selectFile()
+    if (path) {
+      setCapePath(path)
+      setShowCape(true)
+      showCapeRef.current = true
+      try {
+        const dataUrl = await window.api.skin.readBase64(path)
+        setCapeUrl(dataUrl)
+      } catch {
+        setCapeUrl(null)
+      }
+    }
+  }
+
+  const handleToggleCape = () => {
+    const next = !showCape
+    setShowCape(next)
+    showCapeRef.current = next
+    // Mutate the live viewer so the toggle never re-creates the 3D scene.
+    if (viewerRef.current) {
+      viewerRef.current.playerObject.backEquipment = next ? 'cape' : null
+    }
+  }
+
   const handleSave = async () => {
     setSaving(true)
     try {
-      await onSave({ skinPath, skinModel })
+      await onSave({ skinPath, skinModel, capePath })
       onClose()
     } finally {
       setSaving(false)
@@ -130,10 +226,7 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div
-        className="skin-selector-modal"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="skin-selector-modal" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div
           style={{
@@ -181,20 +274,32 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
           </button>
         </div>
 
-        {/* Preview — 2D character render */}
+        {/* Preview — 3D rotating (skinview3d) + 2D character render */}
         <div style={{ marginBottom: 20, textAlign: 'center' }}>
           {previewUrl ? (
-            <canvas
-              ref={canvasRef}
-              width={16 * SCALE}
-              height={32 * SCALE}
-              className="skin-preview"
-            />
-          ) : (
             <div
-              className="skin-preview-empty"
-              style={{ width: 48, height: 96 }}
+              style={{
+                display: 'flex',
+                justifyContent: 'center',
+                gap: 16,
+                alignItems: 'flex-start'
+              }}
             >
+              <canvas
+                ref={preview3dRef}
+                width={PREVIEW_3D_SIZE}
+                height={PREVIEW_3D_SIZE}
+                className="skin-preview-3d"
+              />
+              <canvas
+                ref={canvasRef}
+                width={16 * SCALE}
+                height={32 * SCALE}
+                className="skin-preview"
+              />
+            </div>
+          ) : (
+            <div className="skin-preview-empty" style={{ width: 48, height: 96 }}>
               <span>Sin skin</span>
             </div>
           )}
@@ -204,12 +309,41 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
         </div>
 
         {/* Select file button */}
-        <button
-          onClick={handleSelectFile}
-          className="skin-select-btn"
-        >
+        <button onClick={handleSelectFile} className="skin-select-btn">
           Seleccionar PNG
         </button>
+
+        {/* Cape selector */}
+        <div style={{ marginTop: 16, textAlign: 'center' }}>
+          <button onClick={handleSelectCape} className="skin-select-btn">
+            Seleccionar Capa
+          </button>
+          <p style={{ fontSize: 11, color: '#4a4a52', marginTop: 6 }}>
+            {capePath ? capePath.split('\\').pop() : 'Ninguna capa seleccionada'}
+          </p>
+          {capeUrl && (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                cursor: 'pointer',
+                marginTop: 10,
+                fontSize: 13,
+                color: '#7a7a8a'
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showCape}
+                onChange={handleToggleCape}
+                style={{ accentColor: '#e8e8ed', cursor: 'pointer' }}
+              />
+              Mostrar capa
+            </label>
+          )}
+        </div>
 
         {/* Model selector */}
         <div style={{ marginTop: 16, textAlign: 'center' }}>
@@ -278,17 +412,10 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
             marginTop: 24
           }}
         >
-          <button
-            onClick={onClose}
-            className="skin-cancel-btn"
-          >
+          <button onClick={onClose} className="skin-cancel-btn">
             Cancelar
           </button>
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="skin-save-btn"
-          >
+          <button onClick={handleSave} disabled={saving} className="skin-save-btn">
             {saving ? 'Guardando...' : 'Guardar'}
           </button>
         </div>
