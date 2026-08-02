@@ -20,6 +20,7 @@ import type {
 import type { ModpackMeta } from '../../shared/types'
 import { AppError, ErrorCode } from '../../shared/errors'
 import { getAllConfig } from '../store/configStore'
+import { resolveForSession } from './SkinService'
 import { setModpackActivity, clearModpackActivity } from './DiscordService'
 import { applyGameWindowProperties } from './GameWindowHelper'
 import { setLaunchContext } from '../ipc/libraries.ipc'
@@ -43,6 +44,54 @@ export const LAUNCH_STAGE_MIN: Record<LaunchProgressStage, number> = {
   classpath: 70,
   natives: 70,
   spawn: 100,
+}
+
+// ─── Best-effort async guard (skin injection) ──────────
+
+/** Ely.by resolution budget before the launch falls back to the default skin. */
+const SKIN_RESOLVE_TIMEOUT_MS = 3000
+
+/**
+ * Resolve `promise` but give up after `ms`. NEVER rejects and always settles
+ * within `ms` at the latest: on timeout the caller receives `undefined`.
+ * A late rejection is swallowed, so a slow/failing network call can never
+ * surface as an unhandled rejection after the race already moved on. This is
+ * the hard guarantee that best-effort work (e.g. Ely.by skin resolution)
+ * can NEVER block the launch spawn.
+ */
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(undefined)
+      }
+    )
+  })
+}
+
+/**
+ * Copy a skin/cape texture into the CustomSkinLoader LocalSkin tree.
+ * Convention (verified 2026-08 against xfl03/MCCustomSkinLoader docs):
+ * `LocalSkin/skins/{USERNAME}.png`, `LocalSkin/capes/{USERNAME}.png` and
+ * `LocalSkin/elytras/{USERNAME}.png` live side by side.
+ */
+function copyToLocalSkin(
+  src: string,
+  modpackDir: string,
+  username: string,
+  kind: 'skins' | 'capes'
+): string {
+  const dir = join(modpackDir, 'CustomSkinLoader', 'LocalSkin', kind)
+  mkdirSync(dir, { recursive: true })
+  const dest = join(dir, `${username}.png`)
+  copyFileSync(src, dest)
+  return dest
 }
 
 export interface MonotonicProgressCounts {
@@ -1456,18 +1505,28 @@ export async function launchModpack(
   }
 
   // 6b. Inject skin for CustomSkinLoader — only for offline users
-  // Microsoft users have their own skins managed by Mojang
+  // Microsoft users have their own skins managed by Mojang.
+  // Resolution order: local PNG override → Ely.by (resolveForSession) → default.
   if (session.provider !== 'microsoft') {
     try {
       const skinSettings = getAllConfig()
-      if (skinSettings.skinPath) {
-        const skinPath = skinSettings.skinPath
-        if (existsSync(skinPath)) {
-          const skinDir = join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'skins')
-          mkdirSync(skinDir, { recursive: true })
-          const skinDest = join(skinDir, `${session.username}.png`)
-          copyFileSync(skinPath, skinDest)
-          console.log(`[Skin] Injected skin for ${session.username} -> ${skinDest}`)
+      if (skinSettings.skinPath && existsSync(skinSettings.skinPath)) {
+        // LOCAL WINS — the user's own PNG always beats any Ely.by result.
+        const skinDest = copyToLocalSkin(skinSettings.skinPath, modpackDir, session.username, 'skins')
+        console.log(`[Skin] Injected local skin for ${session.username} -> ${skinDest}`)
+      } else {
+        // Ely.by resolution is best-effort: the 3s withTimeout guarantees the
+        // spawn below is never blocked waiting on the network. Timeout or a
+        // not_found/error result resolves without cachePath → injection is
+        // skipped and the default skin is used.
+        const resolved = await withTimeout(resolveForSession(session), SKIN_RESOLVE_TIMEOUT_MS)
+        if (resolved?.cachePath) {
+          const skinDest = copyToLocalSkin(resolved.cachePath, modpackDir, session.username, 'skins')
+          console.log(`[Skin] Injected Ely.by skin for ${session.username} -> ${skinDest}`)
+          if (resolved.capeCachePath) {
+            const capeDest = copyToLocalSkin(resolved.capeCachePath, modpackDir, session.username, 'capes')
+            console.log(`[Skin] Injected Ely.by cape for ${session.username} -> ${capeDest}`)
+          }
         }
       }
     } catch (err) {
