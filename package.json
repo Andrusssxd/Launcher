@@ -11,6 +11,7 @@
     "dist": "node -r dotenv/config ./node_modules/electron-builder/cli.js --win",
     "dist:publish": "node -r dotenv/config ./node_modules/electron-builder/cli.js --win --publish always",
     "predist": "node scripts/patch-electron-builder.js",
+    "build:pack": "node scripts/build-pack.mjs",
     "postinstall": "electron-builder install-app-deps",
     "lint": "eslint . --ext .ts,.tsx",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
