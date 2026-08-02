@@ -11,6 +11,8 @@ import {
 // ─── Hoisted mocks ─────────────────────────────────────────────────
 const mockEnsureJava = vi.hoisted(() => vi.fn())
 const mockDetectJavaVersions = vi.hoisted(() => vi.fn())
+const mockGetManagedJavaPath = vi.hoisted(() => vi.fn())
+const mockDownloadAndInstallTemurin = vi.hoisted(() => vi.fn())
 
 // Shared renderer window so emitToRenderers sends land on the SAME spy.
 const mockWindow = vi.hoisted(() => ({
@@ -70,8 +72,8 @@ vi.mock('../../services/LaunchPipeline', () => ({
 vi.mock('../../services/JavaManager', () => ({
   ensureJava: mockEnsureJava,
   detectJavaVersions: mockDetectJavaVersions,
-  downloadAndInstallTemurin21: vi.fn(),
-  getManagedJavaPath: vi.fn(),
+  downloadAndInstallTemurin: mockDownloadAndInstallTemurin,
+  getManagedJavaPath: mockGetManagedJavaPath,
   getCachedJavaPath: vi.fn(),
   setCachedJavaPath: vi.fn(),
   clearJavaCache: vi.fn(),
@@ -137,6 +139,10 @@ function stubLaunchDependencies(): void {
 describe('LAUNCH_PLAY progress signals (task 4.1)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Default: no managed runtime installed and auto-install fails, so flows
+    // that need the warning dialog reach it unchanged.
+    mockGetManagedJavaPath.mockReturnValue(null)
+    mockDownloadAndInstallTemurin.mockRejectedValue(new Error('auto-install disabled in test'))
     stubLaunchDependencies()
     registerLaunchIpc()
   })
@@ -199,6 +205,10 @@ describe('LAUNCH_PLAY progress signals (task 4.1)', () => {
 describe('resolveJavaForLaunch (Phase 5)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Default: no managed runtime installed and auto-install fails, so flows
+    // that need the warning dialog reach it unchanged.
+    mockGetManagedJavaPath.mockReturnValue(null)
+    mockDownloadAndInstallTemurin.mockRejectedValue(new Error('auto-install disabled in test'))
   })
 
   // ─── Task 5.1: ensureJava with version ─────────────────────────────
@@ -252,6 +262,92 @@ describe('resolveJavaForLaunch (Phase 5)', () => {
         source: { requiredVersion: 21, foundVersion: null, vendor: null, detectionSource: null, path: null },
       }))
 
+      expect(mockDetectJavaVersions).toHaveBeenCalled()
+    })
+  })
+
+  // ─── Managed shared Java: reuse / auto-download / fallback ──────────
+  describe('Task 7: Managed Java (shared runtime)', () => {
+    it('keeps the manual config javaPath override unchanged', async () => {
+      const result = await resolveJavaForLaunch(21, 'C:\\manual\\java.exe', vi.fn() as any)
+
+      expect(result).toBe('C:\\manual\\java.exe')
+      expect(mockEnsureJava).not.toHaveBeenCalled()
+      expect(mockDownloadAndInstallTemurin).not.toHaveBeenCalled()
+    })
+
+    it('reuses an existing managed Java matching the required version (no download)', async () => {
+      mockEnsureJava.mockResolvedValue(null)
+      mockGetManagedJavaPath.mockReturnValue(
+        'C:\\Users\\test\\AppData\\Roaming\\optolauncher\\java\\temurin-21\\bin\\java.exe'
+      )
+      const showWarning = vi.fn()
+
+      const result = await resolveJavaForLaunch(21, null, showWarning as any)
+
+      expect(result).toBe('C:\\Users\\test\\AppData\\Roaming\\optolauncher\\java\\temurin-21\\bin\\java.exe')
+      expect(mockGetManagedJavaPath).toHaveBeenCalledWith(21)
+      expect(mockDownloadAndInstallTemurin).not.toHaveBeenCalled()
+      expect(showWarning).not.toHaveBeenCalled()
+    })
+
+    it('auto-downloads the required version when no Java is found', async () => {
+      mockEnsureJava.mockResolvedValue(null)
+      mockGetManagedJavaPath.mockReturnValue(null)
+      mockDownloadAndInstallTemurin.mockResolvedValue(
+        'C:\\Users\\test\\AppData\\Roaming\\optolauncher\\java\\temurin-21\\bin\\java.exe'
+      )
+      const showWarning = vi.fn()
+
+      const result = await resolveJavaForLaunch(21, null, showWarning as any)
+
+      expect(result).toBe('C:\\Users\\test\\AppData\\Roaming\\optolauncher\\java\\temurin-21\\bin\\java.exe')
+      expect(mockDownloadAndInstallTemurin).toHaveBeenCalledWith(21, expect.any(Function))
+      expect(showWarning).not.toHaveBeenCalled()
+    })
+
+    it('emits download progress over LAUNCH_STATUS while auto-installing', async () => {
+      mockEnsureJava.mockResolvedValue(null)
+      mockGetManagedJavaPath.mockReturnValue(null)
+      let progressCb: ((pct: number) => void) | undefined
+      mockDownloadAndInstallTemurin.mockImplementation(async (_version, onProgress) => {
+        progressCb = onProgress
+        return 'C:\\Users\\test\\AppData\\Roaming\\optolauncher\\java\\temurin-21\\bin\\java.exe'
+      })
+
+      await resolveJavaForLaunch(21, null, vi.fn() as any)
+
+      progressCb?.(42)
+      expect(getSendSpy()).toHaveBeenCalledWith(LAUNCH_STATUS, {
+        status: 'checking_java',
+        progress: {
+          layer: 'download',
+          progress: 42,
+          message: 'Descargando Java 21 (Temurin)...',
+        },
+      })
+    })
+
+    it('falls back to the warning dialog when auto-download fails', async () => {
+      mockEnsureJava.mockResolvedValue(null)
+      mockGetManagedJavaPath.mockReturnValue(null)
+      mockDownloadAndInstallTemurin.mockRejectedValue(new Error('network error'))
+      mockDetectJavaVersions.mockResolvedValue([
+        {
+          path: 'C:\\Java\\jdk-17\\bin\\java.exe',
+          version: 17,
+          vendor: 'Eclipse Adoptium',
+          architecture: 'x64',
+          isDefault: false,
+        },
+      ])
+
+      const result = await resolveJavaForLaunch(21, null, async () => ({
+        action: 'cancel',
+        source: { requiredVersion: 21, foundVersion: 17, vendor: 'Eclipse Adoptium', detectionSource: 'well-known' as DetectionSource, path: 'C:\\Java\\jdk-17\\bin\\java.exe' },
+      }))
+
+      expect(result).toBeNull()
       expect(mockDetectJavaVersions).toHaveBeenCalled()
     })
   })

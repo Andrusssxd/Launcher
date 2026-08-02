@@ -237,10 +237,12 @@ describe('JavaManager Cache (Phase 3)', () => {
       expect(result).toBe('C:\\Program Files\\Java\\jdk-21\\bin\\java.exe')
     })
 
-    it('ensureJava caches result after detection on Windows', async () => {
+    it('ensureJava returns null when no Java found on Windows', async () => {
       await withWin32(async () => {
         mockGetConfig.mockReturnValue(null) // no cache, no manual path
-        mockExistsSync.mockReturnValue(true)
+        // Everything exists on disk EXCEPT the launcher-managed Java dirs
+        // (which would otherwise be reported as reusable runtimes).
+        mockExistsSync.mockImplementation((p) => !String(p).includes('\\java\\temurin-'))
         // detectDefaultJava: java.exe fails
         mockExecResponses.push(
           { err: new Error('not found') },

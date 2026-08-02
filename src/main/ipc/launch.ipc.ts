@@ -16,7 +16,7 @@ import type {
   JavaWarningDialogResult,
 } from '../../shared/types'
 import { getModpack } from '../services/ModpackManager'
-import { ensureJava, detectJavaVersions } from '../services/JavaManager'
+import { ensureJava, detectJavaVersions, getManagedJavaPath, downloadAndInstallTemurin } from '../services/JavaManager'
 import { getSession } from '../services/AuthService'
 import { getConfig, getAllConfig } from '../store/configStore'
 import { launchModpack, cancelLaunch } from '../services/LaunchPipeline'
@@ -47,8 +47,11 @@ const JAVA_WARNING_TIMEOUT_MS = 15000
  *
  * 1. Calls `ensureJava(requiredVersion)` to find a suitable Java installation
  * 2. If found, returns the path immediately
- * 3. If not found, detects available Java installations and shows a warning dialog
- * 4. Handles user choices: Continue Anyway, Browse..., Cancel
+ * 3. If not found, auto-installs a managed Temurin runtime for the required
+ *    version (reusing an existing install when present)
+ * 4. If auto-install fails or is not applicable, detects available Java
+ *    installations and shows a warning dialog
+ * 5. Handles user choices: Continue Anyway, Browse..., Cancel
  *
  * @param requiredVersion - Java version required by the modpack (from ModpackMeta.javaVersion)
  * @param configJavaPath - Optional manual javaPath from LaunchConfig
@@ -71,7 +74,33 @@ export async function resolveJavaForLaunch(
   const javaPath = await ensureJava(requiredVersion)
   if (javaPath) return javaPath
 
-  // Step 2: No suitable Java found — detect what's available
+  // Step 2: No suitable Java found — auto-install a managed Temurin runtime for
+  // the required version (TLauncher-style: downloaded once, reused forever).
+  // A specific version is required for this; version 0 (unspecified) falls
+  // through to the warning dialog.
+  if (requiredVersion > 0) {
+    try {
+      const existingManaged = getManagedJavaPath(requiredVersion)
+      if (existingManaged) return existingManaged
+
+      const managedPath = await downloadAndInstallTemurin(requiredVersion, (pct: number) => {
+        emitToRenderers(LAUNCH_STATUS, {
+          status: 'checking_java',
+          progress: {
+            layer: 'download',
+            progress: pct,
+            message: `Descargando Java ${requiredVersion} (Temurin)...`,
+          },
+        })
+      })
+      return managedPath
+    } catch (err) {
+      // Download failed — log and fall through to the existing warning dialog.
+      console.error(`Failed to auto-install Temurin ${requiredVersion}:`, err)
+    }
+  }
+
+  // Step 3: No suitable Java found — detect what's available
   const allJava = await detectJavaVersions()
   const bestMatch = allJava[0] ?? null
 
@@ -87,7 +116,7 @@ export async function resolveJavaForLaunch(
     path: bestMatch?.path ?? null,
   }
 
-  // Step 3: Show warning dialog and wait for user response
+  // Step 4: Show warning dialog and wait for user response
   const result = await showWarning(warningSource)
 
   if (result.action === 'cancel') return null

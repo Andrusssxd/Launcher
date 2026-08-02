@@ -50,6 +50,7 @@ import * as JavaManager from '../JavaManager'
 import * as fs from 'fs'
 
 const mockExistsSync = vi.mocked(fs.existsSync)
+const mockReaddirSync = vi.mocked(fs.readdirSync)
 
 describe('JavaManager', () => {
   beforeEach(() => {
@@ -306,6 +307,55 @@ describe('JavaManager', () => {
 
         const result = await JavaManager.ensureJava(0)
         expect(result).toBe('java')
+      })
+    })
+
+    // ─── Task 2.7: Managed Java scan (exact match first, then >= required)
+    it('prefers a launcher-managed Java with exact version match', async () => {
+      await withLinuxStubs(async () => {
+        mockGetConfig.mockReturnValue(null)
+        const managedPath = join(
+          'C:\\Users\\test\\AppData\\Roaming\\optolauncher',
+          'java',
+          'temurin-21',
+          'bin',
+          'java'
+        )
+        // Only the managed temurin-21 runtime exists on disk
+        mockExistsSync.mockImplementation((p) => String(p) === managedPath)
+
+        const result = await JavaManager.ensureJava(21)
+
+        expect(result).toBe(managedPath)
+      })
+    })
+
+    it('uses a launcher-managed Java whose version is >= required', async () => {
+      await withLinuxStubs(async () => {
+        mockGetConfig.mockReturnValue(null)
+        const managed17 = join(
+          'C:\\Users\\test\\AppData\\Roaming\\optolauncher',
+          'java',
+          'temurin-17',
+          'bin',
+          'java'
+        )
+        const javaBaseDir = join('C:\\Users\\test\\AppData\\Roaming\\optolauncher', 'java')
+        mockExistsSync.mockImplementation((p) => String(p) === managed17 || String(p) === javaBaseDir)
+        mockReaddirSync.mockReturnValue([{ isDirectory: () => true, name: 'temurin-17' }] as any)
+        // detectDefaultJava: 'java' fails, then checkPath → detectSingleJava
+        // on the managed runtime
+        mockExecResponses.push(
+          { err: new Error('not found') },
+          {
+            err: null,
+            result: { stdout: '', stderr: 'openjdk version "17.0.1" 2023-10-17\nEclipse Adoptium' },
+          }
+        )
+
+        const result = await JavaManager.ensureJava(8)
+
+        expect(result).toBe(managed17)
       })
     })
   })
