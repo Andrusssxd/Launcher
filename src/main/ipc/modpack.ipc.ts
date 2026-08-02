@@ -1,5 +1,5 @@
 import { ipcMain, BrowserWindow, app } from 'electron'
-import { writeFile, mkdir, rm, readFile } from 'node:fs/promises'
+import { writeFile, mkdir, rm, readFile, readdir, stat, cp } from 'node:fs/promises'
 import { createWriteStream, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -25,6 +25,7 @@ import { listModpacks, installModpack, deleteModpack, unlinkModpack } from '../s
 import { resolveLibraries, resolveAssets } from '../services/AssetLibraryInstaller'
 import { getJavaVersionComponent } from '../services/MinecraftVersionResolver'
 import { mavenCoordsToPath } from '../services/LibraryVerifier'
+import { mergeModpackUpdate } from '../services/ModpackMerge'
 import { getAllConfig, getPendingModpacks, setPendingModpacks } from '../store/configStore'
 import type { ModpackEntry, ModpackMeta, ModpackUpdateInfo, ObfuscationProgress, PendingModpack } from '../../shared/types'
 
@@ -236,6 +237,108 @@ async function resolveV2Dependencies(
 }
 
 /**
+ * Encrypt every mod JAR in `destDir/mods` into AES-256-GCM `.dat` files under
+ * the deterministic hidden cache dir (`.fabric/.cache/<outer>/<inner>`, derived
+ * from the modpack id), then unlink each encrypted JAR individually.
+ *
+ * Shared by install and update (D6). The `.bin` mapping is MERGED into any
+ * prior mapping: same-named mods overwrite the same `.dat` (mapping stays
+ * accurate); renamed mods leave orphan `.dat` files behind (R4 — harmless,
+ * mapping-ignored, instance remains usable). `only` limits encryption to the
+ * given rel paths (the update path passes the merge-touched jars) so
+ * user-added jars in `mods/` survive untouched.
+ */
+async function encryptMods(
+  destDir: string,
+  modpackId: string,
+  options?: { only?: string[] }
+): Promise<void> {
+  const modsDir = join(destDir, 'mods')
+  if (!existsSync(modsDir)) return
+
+  const {
+    readdir: readdirAsync,
+    readFile: readFileAsync,
+    writeFile: writeFileAsync,
+    unlink,
+    mkdir: mkdirAsync
+  } = await import('node:fs/promises')
+  const { createHash, createCipheriv, randomBytes, pbkdf2Sync } = await import('node:crypto')
+
+  const salt = createHash('sha256').update(modpackId, 'utf-8').digest()
+  const key = pbkdf2Sync(modpackId, salt, 100000, 32, 'sha256')
+
+  const outerHash = createHash('sha256').update(modpackId, 'utf-8').digest('hex').slice(0, 16)
+  const innerHash = createHash('sha256').update('mods', 'utf-8').digest('hex').slice(0, 16)
+  const hiddenDir = join(destDir, '.fabric', '.cache', outerHash, innerHash)
+  await mkdirAsync(hiddenDir, { recursive: true })
+
+  // Merge into the prior mapping (update path; install starts from a fresh dir)
+  let mapping: Record<string, string> = {}
+  const binPath = join(hiddenDir, '.bin')
+  if (existsSync(binPath)) {
+    try {
+      const prior = JSON.parse(await readFileAsync(binPath, 'utf-8')) as {
+        mapping?: Record<string, string>
+      }
+      mapping = prior.mapping ?? {}
+    } catch {
+      mapping = {}
+    }
+  }
+
+  const onlyRels = options?.only ? new Set(options.only) : null
+  const mods = (await readdirAsync(modsDir)).filter(
+    (f) => f.endsWith('.jar') && (!onlyRels || onlyRels.has(`mods/${f}`))
+  )
+  let skipped = 0
+
+  for (const mod of mods) {
+    const modPath = join(modsDir, mod)
+    // Skip if the file doesn't actually exist on disk (corrupt zip / Windows Defender race)
+    if (!existsSync(modPath)) {
+      console.warn(`[ModpackIPC] SKIPPING missing mod file: ${modPath}`)
+      skipped++
+      continue
+    }
+    const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
+    const datName = `${hash}.dat`
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', key, iv)
+    const jarData = await readFileAsync(modPath)
+    const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
+    const tag = cipher.getAuthTag()
+    // Store: iv (12) + tag (16) + encrypted data
+    await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
+    // Delete ONLY the encrypted jar — user-added jars in mods/ survive (D6)
+    await unlink(modPath).catch(() => {})
+    mapping[mod] = datName
+  }
+  if (skipped > 0) {
+    console.warn(
+      `[ModpackIPC] Encrypted ${mods.length - skipped}/${mods.length} mods (${skipped} missing)`
+    )
+  }
+
+  // Save mapping + salt for decryption at launch
+  await writeFileAsync(
+    binPath,
+    JSON.stringify(
+      {
+        salt: salt.toString('hex'),
+        mapping
+      },
+      null,
+      2
+    ),
+    'utf-8'
+  )
+  console.log(
+    `[ModpackIPC] Encrypted ${mods.length} mods -> .fabric/.cache/${outerHash}/${innerHash}/`
+  )
+}
+
+/**
  * Register modpack IPC handlers.
  *
  * Channels:
@@ -351,80 +454,8 @@ export function registerModpackIpc(): void {
           modpackId: manifest.id
         })
 
-        // 4. Encrypt: JARs → AES-256-GCM .dat files, then delete mods/
-        const modsDir = join(destDir, 'mods')
-        if (existsSync(modsDir)) {
-          const {
-            readdir: readdirAsync,
-            readFile: readFileSync,
-            writeFile: writeFileAsync,
-            unlink,
-            mkdir: mkdirAsync,
-            rm: rmAsync
-          } = await import('node:fs/promises')
-          const { createHash, createCipheriv, randomBytes, pbkdf2Sync } =
-            await import('node:crypto')
-
-          // Derive encryption key from modpack ID
-          const salt = createHash('sha256').update(manifest.id, 'utf-8').digest()
-          const key = pbkdf2Sync(manifest.id, salt, 100000, 32, 'sha256')
-
-          const outerHash = createHash('sha256')
-            .update(manifest.id, 'utf-8')
-            .digest('hex')
-            .slice(0, 16)
-          const innerHash = createHash('sha256').update('mods', 'utf-8').digest('hex').slice(0, 16)
-          const hiddenDir = join(destDir, '.fabric', '.cache', outerHash, innerHash)
-          await mkdirAsync(hiddenDir, { recursive: true })
-
-          const mods = (await readdirAsync(modsDir)).filter((f) => f.endsWith('.jar'))
-          const mapping: Record<string, string> = {}
-          let skipped = 0
-
-          for (const mod of mods) {
-            const modPath = join(modsDir, mod)
-            // Skip if the file doesn't actually exist on disk (corrupt zip / Windows Defender race)
-            if (!existsSync(modPath)) {
-              console.warn(`[ModpackIPC] SKIPPING missing mod file: ${modPath}`)
-              skipped++
-              continue
-            }
-            const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
-            const datName = `${hash}.dat`
-            const iv = randomBytes(12)
-            const cipher = createCipheriv('aes-256-gcm', key, iv)
-            const jarData = await readFileSync(modPath)
-            const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
-            const tag = cipher.getAuthTag()
-            // Store: iv (12) + tag (16) + encrypted data
-            await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
-            await unlink(modPath).catch(() => {})
-            mapping[mod] = datName
-          }
-          if (skipped > 0) {
-            console.warn(
-              `[ModpackIPC] Encrypted ${mods.length - skipped}/${mods.length} mods (${skipped} missing)`
-            )
-          }
-
-          // Save mapping + salt for decryption at launch
-          await writeFileAsync(
-            join(hiddenDir, '.bin'),
-            JSON.stringify(
-              {
-                salt: salt.toString('hex'),
-                mapping
-              },
-              null,
-              2
-            ),
-            'utf-8'
-          )
-          await rmAsync(modsDir, { recursive: true, force: true })
-          console.log(
-            `[ModpackIPC] Encrypted ${mods.length} mods -> .fabric/.cache/${outerHash}/${innerHash}/`
-          )
-        }
+        // 4. Encrypt: JARs → AES-256-GCM .dat files, unlinking each jar (D6)
+        await encryptMods(destDir, manifest.id)
 
         emitProgress({
           layer: 'extract',
@@ -593,6 +624,10 @@ export function registerModpackIpc(): void {
 
     let tempDir = ''
     let destDir = ''
+    let backupDir = ''
+    let hiddenDir = ''
+    let priorMeta: string | null = null
+    let priorBin: string | null = null
 
     try {
       const zipName = manifest.zipName || `${repoName}.zip`
@@ -619,9 +654,22 @@ export function registerModpackIpc(): void {
       const settings = getAllConfig()
       destDir = join(settings.modpacksDir, manifest.id)
 
-      if (existsSync(destDir)) {
-        await rm(destDir, { recursive: true, force: true }).catch(() => {})
-      }
+      // Snapshot the prior install state BEFORE any write to destDir. The
+      // merge below never deletes, but the failure rollback needs the prior
+      // meta + prior .bin mapping (R4: renamed mods can leave orphan .dat).
+      const outerHash = createHash('sha256').update(manifest.id, 'utf-8').digest('hex').slice(0, 16)
+      const innerHash = createHash('sha256').update('mods', 'utf-8').digest('hex').slice(0, 16)
+      hiddenDir = join(destDir, '.fabric', '.cache', outerHash, innerHash)
+      const priorMetaPath = join(destDir, '.install-meta.json')
+      const priorBinPath = join(hiddenDir, '.bin')
+      if (existsSync(priorMetaPath)) priorMeta = await readFile(priorMetaPath, 'utf-8')
+      if (existsSync(priorBinPath)) priorBin = await readFile(priorBinPath, 'utf-8')
+
+      // Extract the new pack to a temp dir, then MERGE it over the live
+      // instance — destDir is NEVER wiped by the update path.
+      const extractDir = join(tempDir, 'extract')
+      backupDir = join(tempDir, 'backup')
+      await mkdir(extractDir, { recursive: true })
 
       const zip = new AdmZip(zipPath)
       const entries = zip.getEntries()
@@ -629,9 +677,9 @@ export function registerModpackIpc(): void {
       for (let i = 0; i < totalEntries; i++) {
         const entry = entries[i]
         if (entry.isDirectory) {
-          await mkdir(join(destDir, entry.entryName), { recursive: true })
+          await mkdir(join(extractDir, entry.entryName), { recursive: true })
         } else {
-          await extractEntryWithRetry(zip, entry, destDir)
+          await extractEntryWithRetry(zip, entry, extractDir)
         }
         if (i % Math.max(1, Math.floor(totalEntries / 10)) === 0) {
           const pct = Math.min(90, 60 + Math.floor((i / totalEntries) * 30))
@@ -643,6 +691,15 @@ export function registerModpackIpc(): void {
           })
         }
       }
+
+      // Merge the fresh extract over the live instance: replaces zip-present
+      // files (protected paths included — REPLACE-WHEN-PRESENT), keeps
+      // zip-absent data, never deletes. Non-protected overwritten files are
+      // staged in backupDir/replaced for the failure rollback.
+      const mergeResult = await mergeModpackUpdate(extractDir, destDir, backupDir)
+      const touchedMods = mergeResult.touched.filter(
+        (rel) => rel.startsWith('mods/') && rel.endsWith('.jar')
+      )
 
       // v2 packs: re-resolve libraries + assets after the re-extract (the MC
       // version may have changed). Fatal on failure — rollback in the catch.
@@ -657,74 +714,9 @@ export function registerModpackIpc(): void {
         modpackId: manifest.id
       })
 
-      const modsDir = join(destDir, 'mods')
-      if (existsSync(modsDir)) {
-        const {
-          readdir: readdirAsync,
-          readFile: readFileSync,
-          writeFile: writeFileAsync,
-          unlink,
-          mkdir: mkdirAsync,
-          rm: rmAsync
-        } = await import('node:fs/promises')
-        const { createHash, createCipheriv, randomBytes, pbkdf2Sync } = await import('node:crypto')
-
-        const salt = createHash('sha256').update(manifest.id, 'utf-8').digest()
-        const key = pbkdf2Sync(manifest.id, salt, 100000, 32, 'sha256')
-
-        const outerHash = createHash('sha256')
-          .update(manifest.id, 'utf-8')
-          .digest('hex')
-          .slice(0, 16)
-        const innerHash = createHash('sha256').update('mods', 'utf-8').digest('hex').slice(0, 16)
-        const hiddenDir = join(destDir, '.fabric', '.cache', outerHash, innerHash)
-        await mkdirAsync(hiddenDir, { recursive: true })
-
-        const mods = (await readdirAsync(modsDir)).filter((f) => f.endsWith('.jar'))
-        const mapping: Record<string, string> = {}
-        let skipped = 0
-
-        for (const mod of mods) {
-          const modPath = join(modsDir, mod)
-          if (!existsSync(modPath)) {
-            console.warn(`[ModpackIPC] SKIPPING missing mod file: ${modPath}`)
-            skipped++
-            continue
-          }
-          const hash = createHash('sha256').update(mod, 'utf-8').digest('hex')
-          const datName = `${hash}.dat`
-          const iv = randomBytes(12)
-          const cipher = createCipheriv('aes-256-gcm', key, iv)
-          const jarData = await readFileSync(modPath)
-          const encrypted = Buffer.concat([cipher.update(jarData), cipher.final()])
-          const tag = cipher.getAuthTag()
-          await writeFileAsync(join(hiddenDir, datName), Buffer.concat([iv, tag, encrypted]))
-          await unlink(modPath).catch(() => {})
-          mapping[mod] = datName
-        }
-        if (skipped > 0) {
-          console.warn(
-            `[ModpackIPC] Updated: encrypted ${mods.length - skipped}/${mods.length} mods (${skipped} missing)`
-          )
-        }
-
-        await writeFileAsync(
-          join(hiddenDir, '.bin'),
-          JSON.stringify(
-            {
-              salt: salt.toString('hex'),
-              mapping
-            },
-            null,
-            2
-          ),
-          'utf-8'
-        )
-        await rmAsync(modsDir, { recursive: true, force: true })
-        console.log(
-          `[ModpackIPC] Updated: encrypted ${mods.length} mods -> .fabric/.cache/${outerHash}/${innerHash}/`
-        )
-      }
+      // Re-encrypt ONLY the merge-touched jars (user-added jars in mods/
+      // survive untouched); the new mapping is merged into the prior .bin.
+      await encryptMods(destDir, manifest.id, { only: touchedMods })
 
       emitProgress({
         layer: 'extract',
@@ -755,8 +747,32 @@ export function registerModpackIpc(): void {
         modpackId: manifest.id
       })
     } catch (err) {
-      // Clean up partial destDir/tempDir before re-throwing
-      await rm(destDir, { recursive: true, force: true }).catch(() => {})
+      // TARGETED rollback (D4): restore only what the merge overwrote
+      // (non-protected files staged in backupDir/replaced) plus the prior
+      // .bin mapping and prior .install-meta.json. Protected paths are NOT
+      // restored — REPLACE-WHEN-PRESENT, NEVER-DELETE applies, and their
+      // updates are treated as user data by design.
+      console.error('[ModpackIPC] Update failed — rolling back non-protected files', err)
+      try {
+        if (backupDir) {
+          const replacedDir = join(backupDir, 'replaced')
+          if (existsSync(replacedDir)) {
+            for (const rel of await readdir(replacedDir, { recursive: true })) {
+              const src = join(replacedDir, rel)
+              if (!existsSync(src) || (await stat(src)).isDirectory()) continue
+              const dest = join(destDir, rel)
+              await mkdir(dirname(dest), { recursive: true })
+              await cp(src, dest, { force: true })
+            }
+          }
+        }
+        // Restore prior crypto mapping + meta so the instance stays launchable
+        if (priorBin) await writeFile(join(hiddenDir, '.bin'), priorBin)
+        if (priorMeta) await writeFile(join(destDir, '.install-meta.json'), priorMeta)
+      } catch (rollbackErr) {
+        console.error('[ModpackIPC] Rollback also failed', rollbackErr)
+      }
+      // Always clean the temp extract dir; destDir itself is NEVER removed
       await rm(tempDir, { recursive: true, force: true }).catch(() => {})
       throw err
     }
