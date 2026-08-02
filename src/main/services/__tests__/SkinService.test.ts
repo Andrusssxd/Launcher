@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import { pathToFileURL } from 'url'
 import { app } from 'electron'
 import { getConfig } from '../../store/configStore'
 import * as SkinService from '../SkinService'
@@ -72,6 +73,22 @@ function notFoundResponse() {
   return { ok: false, status: 404, headers: { get: () => null }, json: () => Promise.reject(new Error('no body')) }
 }
 
+interface IndexFile {
+  version: number
+  entries: Record<
+    string,
+    {
+      fetchedAt: number
+      etag: string | null
+      model: string
+      files: Record<string, string>
+      bytes: number
+      skinUrl?: string
+      capeUrl?: string | null
+    }
+  >
+}
+
 function seedEntry(
   key: string,
   opts: { fetchedAt: number; etag?: string | null; model?: 'wide' | 'slim'; files?: string[]; bytes?: number }
@@ -84,26 +101,30 @@ function seedEntry(
   }
   const files: Record<string, string> = {}
   for (const name of names) files[name.replace('.png', '')] = `${key}/${name}`
-  fs.writeFileSync(
-    path.join(CACHE_DIR(), 'index.json'),
-    JSON.stringify({
-      version: 1,
-      entries: {
-        [key]: {
-          fetchedAt: opts.fetchedAt,
-          etag: opts.etag ?? null,
-          model: opts.model ?? 'wide',
-          files,
-          bytes: opts.bytes ?? pngBuffer().length,
-        },
-      },
-    })
-  )
+  const indexPath = path.join(CACHE_DIR(), 'index.json')
+  const index: IndexFile = fs.existsSync(indexPath)
+    ? JSON.parse(fs.readFileSync(indexPath, 'utf-8'))
+    : { version: 1, entries: {} }
+  index.entries[key] = {
+    fetchedAt: opts.fetchedAt,
+    etag: opts.etag ?? null,
+    model: opts.model ?? 'wide',
+    files,
+    bytes: opts.bytes ?? pngBuffer().length,
+  }
+  fs.writeFileSync(indexPath, JSON.stringify(index))
   return path.join(dir, 'skin.png')
 }
 
-function readIndex(): Record<string, unknown> {
+function readIndex(): IndexFile {
   return JSON.parse(fs.readFileSync(path.join(CACHE_DIR(), 'index.json'), 'utf-8'))
+}
+
+function walkFiles(dir: string): string[] {
+  if (!fs.existsSync(dir)) return []
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .flatMap((d) => (d.isDirectory() ? walkFiles(path.join(dir, d.name)) : [path.join(dir, d.name)]))
 }
 
 // ─── 1.2 Fixture: real Ely.by textures response shape ────
@@ -150,6 +171,9 @@ describe('resolve', () => {
 
   it('uses the real captured cape location: top-level CAPE.url (fixture payload)', async () => {
     mockFetch.mockResolvedValueOnce(okJson(fixture))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
 
     const result = await SkinService.resolve('Dinnerbone')
 
@@ -165,6 +189,8 @@ describe('resolve', () => {
     mockFetch.mockResolvedValueOnce(
       okJson({ SKIN: { url: 'https://example.com/skin.png', metadata: { model: 'slim' } } })
     )
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
 
     const result = await SkinService.resolve('Alex')
 
@@ -174,6 +200,8 @@ describe('resolve', () => {
 
   it('returns capeUrl null when the payload has no CAPE key (ladder middle rung)', async () => {
     mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
 
     const result = await SkinService.resolve('NoCape')
 
@@ -184,6 +212,7 @@ describe('resolve', () => {
 
   it('tries the PNG fallback endpoint when metadata is empty (200 without SKIN)', async () => {
     mockFetch.mockResolvedValueOnce(okJson({}))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
     mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
 
     const result = await SkinService.resolve('EmptyMeta')
@@ -196,6 +225,7 @@ describe('resolve', () => {
 
   it('tries the PNG fallback on metadata 204 and resolves ok when the PNG exists', async () => {
     mockFetch.mockResolvedValueOnce({ ok: false, status: 204, headers: { get: () => null }, json: () => Promise.reject(new Error('no body')) })
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
     mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
 
     const result = await SkinService.resolve('PngOnly')
@@ -247,4 +277,168 @@ describe('resolve', () => {
     expect(result.error?.code).toBe('SKIN_FETCH_FAILED')
   })
 })
+
+// ─── 1.4 Cache: TTL / ETag / cap / atomicity / corruption ─
+
+const TTL = 24 * 60 * 60 * 1000
+
+describe('cache', () => {
+  it('serves a fresh cached entry without any network call', async () => {
+    const skinPath = seedEntry('playera', { fetchedAt: Date.now() })
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(result.cachePath).toBe(skinPath)
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('refreshes fetchedAt on a stale entry when the server answers 304', async () => {
+    const old = Date.now() - TTL - 1000
+    const skinPath = seedEntry('playera', { fetchedAt: old, etag: '"v1"' })
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 304, headers: { get: () => null }, json: () => Promise.reject(new Error('no body')) })
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(result.cachePath).toBe(skinPath)
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockFetch.mock.calls[0][1]).toMatchObject({ headers: { 'If-None-Match': '"v1"' } })
+    expect(readIndex().entries.playera.fetchedAt).toBeGreaterThan(old)
+  })
+
+  it('re-downloads and updates the entry when a stale entry gets a 200', async () => {
+    const old = Date.now() - TTL - 1000
+    seedEntry('playera', { fetchedAt: old, etag: '"old"' })
+    mockFetch.mockResolvedValueOnce(
+      okJson({ SKIN: { url: 'https://example.com/skin2.png' }, CAPE: { url: 'https://example.com/cape2.png' } }, { etag: '"new"' })
+    )
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(mockFetch.mock.calls[0][1]).toMatchObject({ headers: { 'If-None-Match': '"old"' } })
+    expect(result.skinUrl).toBe('https://example.com/skin2.png')
+    const entry = readIndex().entries.playera
+    expect(entry.etag).toBe('"new"')
+    expect(entry.fetchedAt).toBeGreaterThan(old)
+  })
+
+  it('serves the stale entry when revalidation fails on a network error', async () => {
+    const old = Date.now() - TTL - 1000
+    const skinPath = seedEntry('playera', { fetchedAt: old })
+    mockFetch.mockRejectedValueOnce(new Error('network down'))
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(result.cachePath).toBe(skinPath)
+  })
+
+  it('drops the entry and resolves not_found when revalidation returns 404 and the PNG fallback 404s', async () => {
+    seedEntry('playera', { fetchedAt: Date.now() - TTL - 1000 })
+    mockFetch.mockResolvedValueOnce(notFoundResponse())
+    mockFetch.mockResolvedValueOnce(notFoundResponse())
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('not_found')
+    expect(readIndex().entries.playera).toBeUndefined()
+  })
+
+  it('evicts the oldest entry when the cache exceeds the size cap', async () => {
+    const MB = 1024 * 1024
+    const aSkin = seedEntry('aaa', { fetchedAt: 1000, bytes: 30 * MB })
+    const bSkin = seedEntry('bbb', { fetchedAt: 2000, bytes: 25 * MB })
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/c.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolve('PlayerC')
+
+    expect(result.status).toBe('ok')
+    const entries = readIndex().entries
+    expect(entries.aaa).toBeUndefined()
+    expect(entries.bbb).toBeDefined()
+    expect(entries.playerc).toBeDefined()
+    expect(fs.existsSync(aSkin)).toBe(false)
+    expect(fs.existsSync(bSkin)).toBe(true)
+  })
+
+  it('refetches when a fresh entry has a corrupt (non-PNG) skin file', async () => {
+    const dir = path.join(CACHE_DIR(), 'playera')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'skin.png'), Buffer.from('not a png'))
+    fs.writeFileSync(
+      path.join(CACHE_DIR(), 'index.json'),
+      JSON.stringify({
+        version: 1,
+        entries: { playera: { fetchedAt: Date.now(), etag: null, model: 'wide', files: { skin: 'playera/skin.png' }, bytes: 9 } },
+      })
+    )
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(mockFetch).toHaveBeenCalled()
+    expect(fs.readFileSync(path.join(dir, 'skin.png'))[0]).toBe(0x89)
+  })
+
+  it('rebuilds the index from disk when index.json is corrupt', async () => {
+    const dir = path.join(CACHE_DIR(), 'playera')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'skin.png'), pngBuffer())
+    fs.writeFileSync(path.join(CACHE_DIR(), 'index.json'), '{ not json !!!')
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(result.cachePath).toBe(path.join(dir, 'skin.png'))
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('writes the cache atomically: no *.tmp files left behind and a valid index', async () => {
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    await SkinService.resolve('PlayerA')
+
+    expect(walkFiles(CACHE_DIR()).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    expect(() => JSON.parse(fs.readFileSync(path.join(CACHE_DIR(), 'index.json'), 'utf-8'))).not.toThrow()
+  })
+
+  it('returns SKIN_FETCH_FAILED when the downloaded skin is not a PNG', async () => {
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/not-png.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(Buffer.from('html error page')))
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('error')
+    expect(result.error?.code).toBe('SKIN_FETCH_FAILED')
+  })
+
+  it('exposes cachePath, skinDataUrl and capeCachePath on a cached ok result', async () => {
+    mockFetch.mockResolvedValueOnce(okJson({ SKIN: { url: 'https://example.com/skin.png' }, CAPE: { url: 'https://example.com/cape.png' } }))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+    mockFetch.mockResolvedValueOnce(okBinary(pngBuffer()))
+
+    const result = await SkinService.resolve('PlayerA')
+
+    expect(result.status).toBe('ok')
+    expect(result.cachePath).toBe(path.join(CACHE_DIR(), 'playera', 'skin.png'))
+    expect(result.skinDataUrl).toBe(pathToFileURL(path.join(CACHE_DIR(), 'playera', 'skin.png')).toString())
+    expect(result.capeCachePath).toBe(path.join(CACHE_DIR(), 'playera', 'cape.png'))
+    expect(result.capeUrl).toBe('https://example.com/cape.png')
+    expect(fs.existsSync(result.capeCachePath!)).toBe(true)
+  })
+})
+
 
