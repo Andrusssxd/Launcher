@@ -2,24 +2,23 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // ─── Hoisted mock variables ─────────────────────────────
 const mockHandle = vi.hoisted(() => vi.fn())
-const mockResolve = vi.hoisted(() => vi.fn())
-const mockClearSkinCache = vi.hoisted(() => vi.fn())
+const mockReadFile = vi.hoisted(() => vi.fn())
+const mockShowOpenDialog = vi.hoisted(() => vi.fn())
 
 // ─── Mocks ──────────────────────────────────────────────
 vi.mock('electron', () => ({
   ipcMain: { handle: mockHandle },
-  dialog: { showOpenDialog: vi.fn() },
+  dialog: { showOpenDialog: mockShowOpenDialog },
   app: { getPath: () => 'C:\\Users\\test\\AppData\\Roaming\\optolauncher' },
 }))
 
-vi.mock('../../services/SkinService', () => ({
-  resolve: mockResolve,
-  clearSkinCache: mockClearSkinCache,
+vi.mock('fs/promises', () => ({
+  readFile: mockReadFile,
 }))
 
 // ─── Module under test ──────────────────────────────────
 import { registerSkinIpc } from '../skin.ipc'
-import { SKIN_ELYBY_RESOLVE, SKIN_ELYBY_CLEAR_CACHE, SKIN_SELECT_FILE } from '../../../shared/ipcChannels'
+import { SKIN_SELECT_FILE, SKIN_READ_BASE64 } from '../../../shared/ipcChannels'
 
 function handlerFor(channel: string): (event: unknown, ...args: unknown[]) => unknown {
   const call = mockHandle.mock.calls.find(([ch]) => ch === channel)
@@ -27,60 +26,31 @@ function handlerFor(channel: string): (event: unknown, ...args: unknown[]) => un
   return call![1] as (event: unknown, ...args: unknown[]) => unknown
 }
 
-describe('skin IPC — Ely.by channels (slice 2)', () => {
+describe('skin IPC — local PNG channels', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('registers skin:elyby-resolve and delegates to SkinService.resolve with the username', async () => {
-    mockResolve.mockResolvedValue({
-      status: 'ok',
-      username: 'PlayerX',
-      model: 'slim',
-      skinUrl: 'https://skinsystem.ely.by/skins/playerx.png',
-      capeUrl: null,
-      headUrl: 'https://mc-heads.net/avatar/playerx',
-      cachePath: 'C:\\Users\\test\\AppData\\Roaming\\optolauncher\\skins\\playerx\\skin.png',
+  it('registers skin:select-file and returns the picked path, or null when canceled', async () => {
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['C:\\skins\\mine.png'] })
+    registerSkinIpc()
+    const picked = await handlerFor(SKIN_SELECT_FILE)(undefined)
+    expect(picked).toBe('C:\\skins\\mine.png')
+    expect(mockShowOpenDialog).toHaveBeenCalledWith({
+      properties: ['openFile'],
+      filters: [{ name: 'Skin PNG', extensions: ['png'] }],
     })
 
-    registerSkinIpc()
-    const result = await handlerFor(SKIN_ELYBY_RESOLVE)(undefined, { username: 'PlayerX' })
-
-    expect(mockResolve).toHaveBeenCalledWith('PlayerX')
-    expect(result).toMatchObject({ status: 'ok', username: 'PlayerX', model: 'slim' })
+    mockShowOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    const canceled = await handlerFor(SKIN_SELECT_FILE)(undefined)
+    expect(canceled).toBeNull()
   })
 
-  it('passes through not_found and error resolution results untouched', async () => {
-    mockResolve.mockResolvedValue({
-      status: 'not_found',
-      username: 'Ghost',
-      model: 'wide',
-      capeUrl: null,
-      headUrl: 'https://mc-heads.net/avatar/ghost',
-    })
-
+  it('registers skin:read-base64 and returns a data URL for the file', async () => {
+    mockReadFile.mockResolvedValueOnce(Buffer.from('png-bytes'))
     registerSkinIpc()
-    const result = await handlerFor(SKIN_ELYBY_RESOLVE)(undefined, { username: 'Ghost' })
-
-    expect(result).toEqual({
-      status: 'not_found',
-      username: 'Ghost',
-      model: 'wide',
-      capeUrl: null,
-      headUrl: 'https://mc-heads.net/avatar/ghost',
-    })
-  })
-
-  it('registers skin:elyby-clear-cache and delegates to clearSkinCache', async () => {
-    registerSkinIpc()
-    const result = await handlerFor(SKIN_ELYBY_CLEAR_CACHE)(undefined)
-
-    expect(mockClearSkinCache).toHaveBeenCalled()
-    expect(result).toBeUndefined()
-  })
-
-  it('keeps the local PNG file-select channel registered', () => {
-    registerSkinIpc()
-    expect(mockHandle).toHaveBeenCalledWith(SKIN_SELECT_FILE, expect.any(Function))
+    const dataUrl = await handlerFor(SKIN_READ_BASE64)(undefined, 'C:\\skins\\mine.png')
+    expect(mockReadFile).toHaveBeenCalledWith('C:\\skins\\mine.png')
+    expect(dataUrl).toBe('data:image/png;base64,cG5nLWJ5dGVz')
   })
 })

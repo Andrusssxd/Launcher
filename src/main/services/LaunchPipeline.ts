@@ -20,7 +20,6 @@ import type {
 import type { ModpackMeta } from '../../shared/types'
 import { AppError, ErrorCode } from '../../shared/errors'
 import { getAllConfig } from '../store/configStore'
-import { resolveForSession } from './SkinService'
 import { setModpackActivity, clearModpackActivity } from './DiscordService'
 import { applyGameWindowProperties } from './GameWindowHelper'
 import { setLaunchContext } from '../ipc/libraries.ipc'
@@ -47,33 +46,6 @@ export const LAUNCH_STAGE_MIN: Record<LaunchProgressStage, number> = {
 }
 
 // ─── Best-effort async guard (skin injection) ──────────
-
-/** Ely.by resolution budget before the launch falls back to the default skin. */
-const SKIN_RESOLVE_TIMEOUT_MS = 3000
-
-/**
- * Resolve `promise` but give up after `ms`. NEVER rejects and always settles
- * within `ms` at the latest: on timeout the caller receives `undefined`.
- * A late rejection is swallowed, so a slow/failing network call can never
- * surface as an unhandled rejection after the race already moved on. This is
- * the hard guarantee that best-effort work (e.g. Ely.by skin resolution)
- * can NEVER block the launch spawn.
- */
-export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), ms)
-    promise.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        clearTimeout(timer)
-        resolve(undefined)
-      }
-    )
-  })
-}
 
 /**
  * Copy a skin/cape texture into the CustomSkinLoader LocalSkin tree.
@@ -1504,30 +1476,18 @@ export async function launchModpack(
     mkdirSync(config.gameDir, { recursive: true })
   }
 
-  // 6b. Inject skin for CustomSkinLoader — only for offline users
+  // 6b. Inject skin for CustomSkinLoader — only for offline users.
   // Microsoft users have their own skins managed by Mojang.
-  // Resolution order: local PNG override → Ely.by (resolveForSession) → default.
+  // Pure-local flow: the user's own skin PNG is copied into the
+  // CustomSkinLoader LocalSkin tree so every other client in the launcher
+  // sees it. Premium sessions stay untouched (premium UUID + Mojang skin);
+  // offline sessions use OfflinePlayer UUID + the local texture.
   if (session.provider !== 'microsoft') {
     try {
       const skinSettings = getAllConfig()
       if (skinSettings.skinPath && existsSync(skinSettings.skinPath)) {
-        // LOCAL WINS — the user's own PNG always beats any Ely.by result.
         const skinDest = copyToLocalSkin(skinSettings.skinPath, modpackDir, session.username, 'skins')
         console.log(`[Skin] Injected local skin for ${session.username} -> ${skinDest}`)
-      } else {
-        // Ely.by resolution is best-effort: the 3s withTimeout guarantees the
-        // spawn below is never blocked waiting on the network. Timeout or a
-        // not_found/error result resolves without cachePath → injection is
-        // skipped and the default skin is used.
-        const resolved = await withTimeout(resolveForSession(session), SKIN_RESOLVE_TIMEOUT_MS)
-        if (resolved?.cachePath) {
-          const skinDest = copyToLocalSkin(resolved.cachePath, modpackDir, session.username, 'skins')
-          console.log(`[Skin] Injected Ely.by skin for ${session.username} -> ${skinDest}`)
-          if (resolved.capeCachePath) {
-            const capeDest = copyToLocalSkin(resolved.capeCachePath, modpackDir, session.username, 'capes')
-            console.log(`[Skin] Injected Ely.by cape for ${session.username} -> ${capeDest}`)
-          }
-        }
       }
     } catch (err) {
       console.error('[Skin] Failed to inject skin:', err)

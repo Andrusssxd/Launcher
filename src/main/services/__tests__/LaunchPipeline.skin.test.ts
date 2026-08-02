@@ -9,7 +9,6 @@ const mockSpawn = vi.hoisted(() => vi.fn())
 const mockMkdirSync = vi.hoisted(() => vi.fn())
 const mockCopyFileSync = vi.hoisted(() => vi.fn())
 const mockGetAllConfig = vi.hoisted(() => vi.fn())
-const mockResolveForSession = vi.hoisted(() => vi.fn())
 const admZipMocks = vi.hoisted(() => ({
   getEntries: vi.fn(),
   extractEntryTo: vi.fn(),
@@ -73,13 +72,10 @@ vi.mock('../GameWindowHelper', () => ({
 vi.mock('../../store/configStore', () => ({
   getAllConfig: mockGetAllConfig,
 }))
-vi.mock('../SkinService', () => ({
-  resolveForSession: mockResolveForSession,
-}))
 
 // ─── Module under test ──────────────────────────────────────────
 import * as fsPromises from 'fs/promises'
-import { launchModpack, withTimeout } from '../LaunchPipeline'
+import { launchModpack } from '../LaunchPipeline'
 
 const APP_USER_DATA = 'C:\\Users\\test\\AppData\\Roaming\\optolauncher'
 const modpackDir = 'C:\\mods\\pack-1'
@@ -140,32 +136,9 @@ function nativeJarEntries(): Array<{ name: string; isFile: () => boolean; isDire
   ]
 }
 
-// ─── withTimeout unit tests ─────────────────────────────────────
-
-describe('withTimeout', () => {
-  it('resolves with the value when the promise settles before the timeout', async () => {
-    await expect(withTimeout(Promise.resolve('skin.png'), 50)).resolves.toBe('skin.png')
-  })
-
-  it('resolves undefined when the promise is slower than the timeout', async () => {
-    let cancel: (() => void) | undefined
-    const slow = new Promise<string>((resolve) => {
-      const timer = setTimeout(() => resolve('late'), 5000)
-      cancel = () => clearTimeout(timer)
-    })
-
-    await expect(withTimeout(slow, 20)).resolves.toBeUndefined()
-    cancel?.()
-  })
-
-  it('resolves undefined when the promise rejects (never throws, no unhandled rejection)', async () => {
-    await expect(withTimeout(Promise.reject(new Error('boom')), 50)).resolves.toBeUndefined()
-  })
-})
-
 // ─── Injection integration tests ────────────────────────────────
 
-describe('LaunchPipeline — offline skin injection (slice 2)', () => {
+describe('LaunchPipeline — offline local skin injection (pure local)', () => {
   const existing = new Set<string>()
 
   beforeEach(() => {
@@ -174,7 +147,6 @@ describe('LaunchPipeline — offline skin injection (slice 2)', () => {
     mockExistsSync.mockImplementation((p: unknown) => existing.has(String(p)))
     mockReaddirSync.mockReturnValue([])
     mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: null })
-    mockResolveForSession.mockResolvedValue(undefined)
     vi.mocked(fsPromises.readdir).mockResolvedValue([
       { name: 'mod.jar', isFile: () => true, isDirectory: () => false },
     ] as any)
@@ -232,13 +204,12 @@ describe('LaunchPipeline — offline skin injection (slice 2)', () => {
     return mockCopyFileSync.mock.calls.filter(([, dest]) => String(dest).includes('LocalSkin')) as string[][]
   }
 
-  it('local PNG wins: copies skinPath under LocalSkin/skins and never calls Ely.by resolution', async () => {
+  it('local PNG wins: copies skinPath under LocalSkin/skins and launches', async () => {
     mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: 'C:\\skins\\my.png' })
     existing.add('C:\\skins\\my.png')
 
     const onStatus = await runLaunch()
 
-    expect(mockResolveForSession).not.toHaveBeenCalled()
     const copies = cslCopies()
     expect(copies).toHaveLength(1)
     expect(copies[0][0]).toBe('C:\\skins\\my.png')
@@ -247,75 +218,11 @@ describe('LaunchPipeline — offline skin injection (slice 2)', () => {
     expect(mockSpawn).toHaveBeenCalled()
   })
 
-  it('injects the resolved Ely.by skin AND cape when no local PNG is configured', async () => {
-    const skinCache = join(APP_USER_DATA, 'skins', 'playerx', 'skin.png')
-    const capeCache = join(APP_USER_DATA, 'skins', 'playerx', 'cape.png')
-    mockResolveForSession.mockResolvedValue({
-      status: 'ok',
-      username: 'PlayerX',
-      model: 'slim',
-      skinUrl: 'https://skinsystem.ely.by/skins/playerx.png',
-      capeUrl: null,
-      headUrl: 'https://mc-heads.net/avatar/playerx',
-      cachePath: skinCache,
-      capeCachePath: capeCache,
-    })
-
+  it('injects nothing when no local skin is configured and still launches', async () => {
     const onStatus = await runLaunch()
 
-    expect(mockResolveForSession).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'offline', username: 'PlayerX' })
-    )
-    const copies = cslCopies()
-    expect(copies).toHaveLength(2)
-    expect(copies[0][1]).toBe(join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'skins', 'PlayerX.png'))
-    // CustomSkinLoader LocalSkin cape convention (verified 2026-08 against
-    // xfl03/MCCustomSkinLoader docs): capes live in LocalSkin/capes/{USERNAME}.png
-    expect(copies[1][1]).toBe(join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'capes', 'PlayerX.png'))
-    expect(mockSpawn).toHaveBeenCalled()
+    expect(cslCopies()).toHaveLength(0)
     expect(onStatus.mock.calls.some((s) => s[0].status === 'launching')).toBe(true)
-  })
-
-  it('injects only the skin when the Ely.by result has no cape', async () => {
-    mockResolveForSession.mockResolvedValue({
-      status: 'ok',
-      username: 'PlayerX',
-      model: 'wide',
-      skinUrl: 'https://skinsystem.ely.by/skins/playerx.png',
-      capeUrl: null,
-      headUrl: 'https://mc-heads.net/avatar/playerx',
-      cachePath: join(APP_USER_DATA, 'skins', 'playerx', 'skin.png'),
-    })
-
-    await runLaunch()
-
-    const copies = cslCopies()
-    expect(copies).toHaveLength(1)
-    expect(copies[0][1]).toBe(join(modpackDir, 'CustomSkinLoader', 'LocalSkin', 'skins', 'PlayerX.png'))
-    expect(String(copies[0][1])).not.toContain('capes')
-  })
-
-  it('skips injection entirely when resolution finds no skin (not_found) and still launches', async () => {
-    mockResolveForSession.mockResolvedValue({
-      status: 'not_found',
-      username: 'PlayerX',
-      model: 'wide',
-      capeUrl: null,
-      headUrl: 'https://mc-heads.net/avatar/playerx',
-    })
-
-    await runLaunch()
-
-    expect(cslCopies()).toHaveLength(0)
-    expect(mockSpawn).toHaveBeenCalled()
-  })
-
-  it('skips injection when resolution times out / resolves undefined and still launches (never blocked)', async () => {
-    mockResolveForSession.mockResolvedValue(undefined)
-
-    await runLaunch()
-
-    expect(cslCopies()).toHaveLength(0)
     expect(mockSpawn).toHaveBeenCalled()
   })
 
@@ -355,7 +262,6 @@ describe('LaunchPipeline — offline skin injection (slice 2)', () => {
     )
 
     expect(cslCopies()).toHaveLength(0)
-    expect(mockResolveForSession).not.toHaveBeenCalled()
     expect(mockSpawn).toHaveBeenCalled()
   })
 })
