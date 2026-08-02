@@ -155,6 +155,7 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
         width: PREVIEW_3D_SIZE,
         height: PREVIEW_3D_SIZE,
         skin: previewUrl,
+        model: skinModel === 'slim' ? 'slim' : 'default',
         ...(capeUrl ? { cape: capeUrl } : {})
       })
       viewer.autoRotate = true
@@ -169,7 +170,7 @@ export function SkinSelector({ settings, onSave, onClose }: SkinSelectorProps): 
       viewer?.dispose()
       viewerRef.current = null
     }
-  }, [previewUrl, capeUrl])
+  }, [previewUrl, capeUrl, skinModel])
 
   const handleSelectFile = async () => {
     const path = await window.api.skin.selectFile()

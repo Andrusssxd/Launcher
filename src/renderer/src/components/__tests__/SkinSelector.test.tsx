@@ -197,4 +197,28 @@ describe('SkinSelector (slice 3 — local skin + cape + 3D preview)', () => {
     unmount()
     expect(viewer.dispose).toHaveBeenCalled()
   })
+
+  // ─── SKIN-MODEL-2: preview model from skinModel ────────────────
+
+  it('passes model "slim" to the 3D preview when skinModel=slim (Alex arms)', async () => {
+    mockReadBase64.mockResolvedValue('data:image/png;base64,c2tpbg==')
+    renderSelector(undefined, { skinPath: 'C:\\skins\\saved.png', skinModel: 'slim' })
+
+    await waitFor(() => {
+      const viewer = lastViewer()
+      expect(viewer).toBeTruthy()
+      expect(viewer.options.model).toBe('slim')
+    })
+  })
+
+  it('passes model "default" to the 3D preview when skinModel=wide (never auto-detect)', async () => {
+    mockReadBase64.mockResolvedValue('data:image/png;base64,c2tpbg==')
+    renderSelector(undefined, { skinPath: 'C:\\skins\\saved.png', skinModel: 'wide' })
+
+    await waitFor(() => {
+      const viewer = lastViewer()
+      expect(viewer).toBeTruthy()
+      expect(viewer.options.model).toBe('default')
+    })
+  })
 })
