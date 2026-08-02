@@ -169,12 +169,21 @@ const CSL_DEFAULT_FIELDS: Record<string, unknown> = {
 }
 
 /**
+ * Map the launcher's skin model setting to the CustomSkinLoader `model`
+ * value. 'slim' forces Alex deterministically; 'wide' and unset map to
+ * 'default' — never 'auto', whose pixel heuristic fails many skins.
+ */
+const mapCslModel = (m: 'wide' | 'slim' | undefined): 'default' | 'slim' =>
+  m === 'slim' ? 'slim' : 'default'
+
+/**
  * Make CustomSkinLoader prefer LocalSkin over remote loaders (Mojang, skin
  * APIs) for the offline user whose skin is being injected. Reorders an
- * existing config in place, or writes the CSL default template with
- * LocalSkin first when no config exists yet (the modpack's first run).
+ * existing config in place and patches the LocalSkin entry's `model`, or
+ * writes the CSL default template with LocalSkin first when no config exists
+ * yet (the modpack's first run).
  */
-async function ensureLocalSkinFirst(modpackDir: string): Promise<void> {
+async function ensureLocalSkinFirst(modpackDir: string, cslModel: 'default' | 'slim'): Promise<void> {
   const cfgPath = join(modpackDir, 'CustomSkinLoader', 'CustomSkinLoader.json')
   let cfg: Record<string, unknown> & { loadlist?: unknown[] }
   if (existsSync(cfgPath)) {
@@ -189,16 +198,23 @@ async function ensureLocalSkinFirst(modpackDir: string): Promise<void> {
     const nameOf = (l: unknown): string | undefined => (l as { name?: string } | null)?.name
     const localIdx = list.findIndex((l) => nameOf(l) === 'LocalSkin')
     if (localIdx === -1) return
+    const local = list[localIdx] as { model?: unknown }
+    // Patch the model even when LocalSkin is already in position — the old
+    // early-return below skipped this and existing users kept 'auto'.
+    if (local.model !== cslModel) local.model = cslModel
     const gpIdx = list.findIndex((l) => nameOf(l) === 'GameProfile')
-    if (localIdx === (gpIdx === -1 ? 0 : gpIdx + 1)) return
-    const [local] = list.splice(localIdx, 1)
-    const gpIdxNow = list.findIndex((l) => nameOf(l) === 'GameProfile')
-    list.splice(gpIdxNow === -1 ? 0 : gpIdxNow + 1, 0, local)
+    if (localIdx !== (gpIdx === -1 ? 0 : gpIdx + 1)) {
+      list.splice(localIdx, 1)
+      const gpIdxNow = list.findIndex((l) => nameOf(l) === 'GameProfile')
+      list.splice(gpIdxNow === -1 ? 0 : gpIdxNow + 1, 0, local)
+    }
   } else {
     cfg = {
       version: '15.0.1',
       buildNumber: 40,
-      loadlist: CSL_LOADLIST_LOCAL_FIRST,
+      loadlist: CSL_LOADLIST_LOCAL_FIRST.map((e) =>
+        e.name === 'LocalSkin' ? { ...e, model: cslModel } : e
+      ),
       ...CSL_DEFAULT_FIELDS
     }
   }
@@ -1641,7 +1657,7 @@ export async function launchModpack(
         } else {
           console.warn(`[Skin] Skipped skin ${skinSettings.skinPath}: not a PNG (CustomSkinLoader needs PNG)`)
         }
-        await ensureLocalSkinFirst(modpackDir)
+        await ensureLocalSkinFirst(modpackDir, mapCslModel(skinSettings.skinModel))
       }
     } catch (err) {
       console.error('[Skin] Failed to inject skin:', err)

@@ -364,8 +364,13 @@ describe('LaunchPipeline — offline local skin injection (pure local)', () => {
     expect(mockSpawn).toHaveBeenCalled()
   })
 
-  async function launchWithCslConfig(cslConfig: string | null): Promise<void> {
-    mockGetAllConfig.mockReturnValue({ memory: 4096, jvmArgs: [], skinPath: 'C:\\skins\\my.png' })
+  async function launchWithCslConfig(cslConfig: string | null, skinModel?: 'wide' | 'slim'): Promise<void> {
+    mockGetAllConfig.mockReturnValue({
+      memory: 4096,
+      jvmArgs: [],
+      skinPath: 'C:\\skins\\my.png',
+      ...(skinModel !== undefined ? { skinModel } : {})
+    })
     existing.add('C:\\skins\\my.png')
     const cfgPath = join(modpackDir, 'CustomSkinLoader', 'CustomSkinLoader.json')
     if (cslConfig !== null) existing.add(cfgPath)
@@ -387,11 +392,21 @@ describe('LaunchPipeline — offline local skin injection (pure local)', () => {
     await launchModpack(makeOfflineSession(), modpackDir, makeManifest({ mcVersion: '1.21.1' }), makeConfig(), vi.fn(), vi.fn())
   }
 
-  function cslConfigWrite(): { loadlist: Array<{ name: string }> } {
+  function cslConfigWrite(): { loadlist: Array<{ name: string } & Record<string, unknown>> } {
     const writes = vi.mocked(fsPromises.writeFile).mock.calls
     const cfgWrite = writes.find((c) => String(c[0]).includes('CustomSkinLoader.json'))
     expect(cfgWrite).toBeTruthy()
-    return JSON.parse(String(cfgWrite![1])) as { loadlist: Array<{ name: string }> }
+    return JSON.parse(String(cfgWrite![1])) as {
+      loadlist: Array<{ name: string } & Record<string, unknown>>
+    }
+  }
+
+  function localSkinEntry(
+    saved: { loadlist: Array<{ name: string } & Record<string, unknown>> }
+  ): { name: string } & Record<string, unknown> {
+    const entry = saved.loadlist.find((l) => l.name === 'LocalSkin')
+    expect(entry).toBeTruthy()
+    return entry!
   }
 
   it('reorders an existing CustomSkinLoader loadlist so LocalSkin wins over Mojang', async () => {
@@ -422,5 +437,68 @@ describe('LaunchPipeline — offline local skin injection (pure local)', () => {
     expect(names[0]).toBe('GameProfile')
     expect(names[1]).toBe('LocalSkin')
     expect(names.indexOf('LocalSkin')).toBeLessThan(names.indexOf('Mojang'))
+  })
+
+  // ─── SKIN-MODEL-1: CSL LocalSkin model mapping ────────────────
+
+  it('writes model "slim" into the LocalSkin template entry when skinModel=slim', async () => {
+    await launchWithCslConfig(null, 'slim')
+
+    const saved = cslConfigWrite()
+    expect(localSkinEntry(saved).model).toBe('slim')
+  })
+
+  it('writes model "default" into the LocalSkin template entry when skinModel=wide', async () => {
+    await launchWithCslConfig(null, 'wide')
+
+    const saved = cslConfigWrite()
+    expect(localSkinEntry(saved).model).toBe('default')
+  })
+
+  it('maps an unset skinModel to "default" in the LocalSkin template entry', async () => {
+    await launchWithCslConfig(null)
+
+    const saved = cslConfigWrite()
+    expect(localSkinEntry(saved).model).toBe('default')
+  })
+
+  it('patches the model of an existing LocalSkin entry even when it is already in position', async () => {
+    await launchWithCslConfig(
+      JSON.stringify({
+        version: '15.0.1',
+        buildNumber: 40,
+        loadlist: [
+          { name: 'GameProfile', type: 'GameProfile' },
+          { name: 'LocalSkin', type: 'Legacy', skin: 'LocalSkin/skins/{USERNAME}.png', model: 'auto' },
+          { name: 'Mojang', type: 'MojangAPI', apiRoot: 'https://api.mojang.com/' }
+        ]
+      }),
+      'slim'
+    )
+
+    const saved = cslConfigWrite()
+    const names = saved.loadlist.map((l) => l.name)
+    expect(names.indexOf('LocalSkin')).toBe(1)
+    expect(localSkinEntry(saved).model).toBe('slim')
+  })
+
+  it('moves an out-of-position LocalSkin and patches its model to "default"', async () => {
+    await launchWithCslConfig(
+      JSON.stringify({
+        version: '15.0.1',
+        buildNumber: 40,
+        loadlist: [
+          { name: 'GameProfile', type: 'GameProfile' },
+          { name: 'Mojang', type: 'MojangAPI', apiRoot: 'https://api.mojang.com/' },
+          { name: 'LocalSkin', type: 'Legacy', skin: 'LocalSkin/skins/{USERNAME}.png', model: 'auto' }
+        ]
+      }),
+      'wide'
+    )
+
+    const saved = cslConfigWrite()
+    const names = saved.loadlist.map((l) => l.name)
+    expect(names[1]).toBe('LocalSkin')
+    expect(localSkinEntry(saved).model).toBe('default')
   })
 })
