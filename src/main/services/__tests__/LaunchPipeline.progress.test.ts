@@ -125,6 +125,7 @@ function makeFakeChild() {
     stdout: { on: vi.fn() },
     stderr: { on: vi.fn() },
     on: vi.fn(),
+    unref: vi.fn(),
   }
 }
 
